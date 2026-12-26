@@ -62,6 +62,7 @@ function makeEvent(balls: BallRecord[], latest: BallRecord): EmittedBallEvent {
     scorecard: computeScorecard(balls),
     inningsEnded: false,
     cycleReset: false,
+    previousCycleStartSeq: 0,
     completedOver: null,
   };
 }
@@ -158,6 +159,8 @@ describe("wsHub", () => {
   async function setupHub(options: {
     onBeforeCatchupQuery?: (matchId: string, since: number) => void | Promise<void>;
     onAfterBallsSince?: () => void;
+    instanceId?: string;
+    pubSub?: import("./wsHub.js").WsPubSubAdapter;
   } = {}) {
     const matches = new Map<string, MatchRecord>([["demo", makeMatch("demo")]]);
     const ballsStore = new Map<string, BallRecord[]>([["demo", []]]);
@@ -177,8 +180,11 @@ describe("wsHub", () => {
     const hub: WsHub = createWsHub({
       server,
       matchService,
+      instanceId: options.instanceId,
+      pubSub: options.pubSub,
       onBeforeCatchupQuery: options.onBeforeCatchupQuery,
     });
+    await hub.pubSubReady;
 
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const port = (server.address() as AddressInfo).port;
@@ -305,5 +311,73 @@ describe("wsHub", () => {
     expect(missingMatch.messages.some((m) => m.type === "error" && m.code === "MATCH_NOT_FOUND")).toBe(
       true,
     );
+  });
+
+  it("fans out all event types across two hubs via Pub/Sub even with same INSTANCE_ID and 0 clients on emitter", async () => {
+    // Simple in-process Pub/Sub bus matching Redis semantics (echoes to all subscribers).
+    const listeners = new Map<string, Set<(ch: string, msg: string) => void>>();
+    const makeAdapter = () => ({
+      pub: {
+        async publish(channel: string, message: string) {
+          const set = listeners.get(channel);
+          if (!set) return 0;
+          for (const fn of set) fn(channel, message);
+          return set.size;
+        },
+      },
+      sub: {
+        async subscribe() {},
+        async unsubscribe() {},
+        on(_ev: "message", fn: (ch: string, msg: string) => void) {
+          let set = listeners.get("krikbuzz:match:events");
+          if (!set) {
+            set = new Set();
+            listeners.set("krikbuzz:match:events", set);
+          }
+          set.add(fn);
+        },
+        off(_ev: "message", fn: (ch: string, msg: string) => void) {
+          listeners.get("krikbuzz:match:events")?.delete(fn);
+        },
+      },
+    });
+
+    // Both nodes intentionally share identical instanceId ("ws-node-1") as if spawned from the same .env!
+    const nodeA = await setupHub({ instanceId: "ws-node-1", pubSub: makeAdapter() });
+    const nodeB = await setupHub({ instanceId: "ws-node-1", pubSub: makeAdapter() });
+    expect(nodeA.hub.originId).not.toBe(nodeB.hub.originId);
+
+    // Connect client ONLY to Node B (Node A has 0 local clients!)
+    const clientB = await openClient(`${nodeB.baseWs}?matchId=demo`);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(nodeA.hub.getClientCount("demo")).toBe(0);
+    expect(nodeB.hub.getClientCount("demo")).toBe(1);
+
+    const b1 = makeBall("demo", 1, 6);
+    nodeA.hub.broadcastBall(makeEvent([b1], b1));
+    nodeA.hub.broadcastCommentary("demo", 1, "Massive six!");
+    nodeA.hub.broadcastChat("demo", {
+      id: 1,
+      userId: "u1",
+      user: "Aarav",
+      text: "Boom!",
+      createdAt: new Date().toISOString(),
+    });
+    nodeA.hub.broadcastLeaderboard("demo", [
+      { rank: 1, userId: "u1", name: "Aarav", points: 10, scoredPredictions: 1, exactHits: 1 },
+    ]);
+    nodeA.hub.broadcastInningsSummary("demo", 1, ["H1", "H2", "H3"]);
+
+    await new Promise((r) => setTimeout(r, 40));
+    const types = clientB.messages.map((m) => m.type);
+    expect(types).toContain("ball");
+    expect(types).toContain("commentary");
+    expect(types).toContain("chat");
+    expect(types).toContain("leaderboard");
+    expect(types).toContain("innings_summary");
+    // No duplicate ball delivery on Node B
+    expect(clientB.ballFrames.map((f) => f.seq)).toEqual([1]);
+
+    clientB.ws.close();
   });
 });

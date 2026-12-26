@@ -12,6 +12,7 @@ import {
   type UserRepository,
 } from "../services/authService.js";
 import { createChatService } from "../services/chatService.js";
+import { createInningsSummaryService } from "../services/inningsSummaryService.js";
 import { createLlmService } from "../services/llmService.js";
 import {
   createMatchService,
@@ -343,6 +344,11 @@ describe("M4 Predictions, Locking, Scoring & Leaderboard routes + WS push", () =
       repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
       llmService: createLlmService(),
     });
+    const inningsSummaryService = createInningsSummaryService({
+      summaryRepo: { upsertSummary: async () => { throw new Error("Unused"); }, getSummaries: async () => [] },
+      statsRepo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService,
@@ -350,6 +356,7 @@ describe("M4 Predictions, Locking, Scoring & Leaderboard routes + WS push", () =
       predictionService,
       chatService,
       askMatchService,
+      inningsSummaryService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);

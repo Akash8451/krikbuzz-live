@@ -5,6 +5,7 @@ const PLACEHOLDER_JWT_SECRET = "replace-with-a-long-random-secret";
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  INSTANCE_ID: z.string().trim().min(1).max(80).default("ws-node"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   JWT_SECRET: z.string().min(16, "JWT_SECRET must be at least 16 characters"),
   JWT_EXPIRES_IN: z.string().min(1).default("7d"),
@@ -26,6 +27,7 @@ const envSchema = z.object({
 export interface AppConfig {
   port: number;
   nodeEnv: "development" | "test" | "production";
+  instanceId: string;
   databaseUrl: string;
   jwtSecret: string;
   jwtExpiresIn: string;
@@ -55,6 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.safeParse({
     PORT: emptyToUndefined(env.PORT),
     NODE_ENV: emptyToUndefined(env.NODE_ENV),
+    INSTANCE_ID: emptyToUndefined(env.INSTANCE_ID),
     DATABASE_URL: emptyToUndefined(env.DATABASE_URL),
     JWT_SECRET: emptyToUndefined(env.JWT_SECRET),
     JWT_EXPIRES_IN: emptyToUndefined(env.JWT_EXPIRES_IN),
@@ -90,6 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     port: data.PORT,
     nodeEnv: data.NODE_ENV,
+    instanceId: data.INSTANCE_ID,
     databaseUrl: data.DATABASE_URL,
     jwtSecret: data.JWT_SECRET,
     jwtExpiresIn: data.JWT_EXPIRES_IN,

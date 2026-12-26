@@ -6,6 +6,10 @@ import { createApp } from "../app.js";
 import { createAuthService } from "../services/authService.js";
 import { createChatService } from "../services/chatService.js";
 import { createCommentaryService } from "../services/commentaryService.js";
+import {
+  createInningsSummaryService,
+  type InningsSummaryRecord,
+} from "../services/inningsSummaryService.js";
 import { createLlmService } from "../services/llmService.js";
 import {
   createMatchService,
@@ -172,11 +176,39 @@ describe("M6 Async Commentary Patch & Grounded POST /api/matches/:id/ask", () =>
       return work(tx);
     };
 
+    const summaries = new Map<string, InningsSummaryRecord>();
+    const inningsSummaryService = createInningsSummaryService({
+      summaryRepo: {
+        upsertSummary: async (input) => {
+          const rec: InningsSummaryRecord = {
+            id: summaries.size + 1,
+            ...input,
+            createdAt: new Date().toISOString(),
+          };
+          summaries.set(`${input.matchId}:${input.innings}`, rec);
+          return rec;
+        },
+        getSummaries: async (matchId) =>
+          Array.from(summaries.values())
+            .filter((s) => s.matchId === matchId)
+            .sort((a, b) => a.innings - b.innings),
+      },
+      statsRepo: {
+        getMatchById: async (id) => matches.get(id) ?? null,
+        getBallsAfterSeq: async (id, afterSeq) =>
+          (balls.get(id) ?? []).filter((b) => b.seq > afterSeq).sort((a, b) => a.seq - b.seq),
+      },
+      llmService,
+      onSummaryReady: (matchId, innings, highlights) =>
+        wsHub?.broadcastInningsSummary(matchId, innings, highlights),
+    });
+
     const simulatorService = createSimulatorService({
       store: simStore,
       onBallEmitted: (event) => {
         wsHub?.broadcastBall(event);
         commentaryService.scheduleForBall(event);
+        inningsSummaryService.scheduleForBall(event);
       },
     });
 
@@ -206,6 +238,7 @@ describe("M6 Async Commentary Patch & Grounded POST /api/matches/:id/ask", () =>
       predictionService,
       chatService,
       askMatchService,
+      inningsSummaryService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);
@@ -301,5 +334,57 @@ describe("M6 Async Commentary Patch & Grounded POST /api/matches/:id/ask", () =>
     });
     expect(refused.status).toBe(200);
     expect(refused.data?.answer).toBe(REFUSAL_ANSWER);
+  });
+
+  it("emits grounded innings_summary WS event on innings end and exposes GET /summaries", async () => {
+    matches.set("demo", { ...makeDemoMatch(), totalOvers: 1 });
+    const ws = new WebSocket(wsUrl);
+    const summaryPromise = new Promise<{
+      type: string;
+      matchId: string;
+      innings: number;
+      highlights: string[];
+    }>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Timed out waiting for innings_summary")), 3000);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          type: string;
+          matchId: string;
+          innings: number;
+          highlights: string[];
+        };
+        if (msg.type === "innings_summary") {
+          clearTimeout(t);
+          resolve(msg);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+    await new Promise((r) => setTimeout(r, 40));
+
+    for (let i = 0; i < 6; i++) {
+      const res = await req("/api/matches/demo/simulate", {
+        method: "POST",
+        token: adminToken,
+        body: { runsBatter: 2 },
+      });
+      expect(res.status).toBe(200);
+    }
+
+    const summaryMsg = await summaryPromise;
+    expect(summaryMsg.type).toBe("innings_summary");
+    expect(summaryMsg.matchId).toBe("demo");
+    expect(summaryMsg.innings).toBe(1);
+    expect(summaryMsg.highlights).toHaveLength(3);
+    expect(summaryMsg.highlights[0]).toContain("IND finished innings 1 at 12/0 in 1.0 overs");
+
+    const getSummaries = await req("/api/matches/demo/summaries");
+    expect(getSummaries.status).toBe(200);
+    expect(getSummaries.data?.summaries).toHaveLength(1);
+    expect((getSummaries.data?.summaries as Array<{ highlights: string[] }>)[0].highlights).toEqual(
+      summaryMsg.highlights,
+    );
+    expect((await req("/api/matches/missing/summaries")).status).toBe(404);
+    ws.close();
   });
 });

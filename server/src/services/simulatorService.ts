@@ -56,6 +56,7 @@ export interface EmittedBallEvent {
   scorecard: Scorecard;
   inningsEnded: boolean;
   cycleReset: boolean;
+  previousCycleStartSeq: number;
   completedOver: CompletedOverInfo | null;
 }
 
@@ -721,6 +722,7 @@ export function createSimulatorService(options: SimulatorServiceOptions) {
           scorecard: transition.scorecard,
           inningsEnded: transition.inningsEnded,
           cycleReset: transition.cycleReset,
+          previousCycleStartSeq: sim.cycleStartSeq,
           completedOver: transition.completedOver,
         },
         overOutcome: outcome,

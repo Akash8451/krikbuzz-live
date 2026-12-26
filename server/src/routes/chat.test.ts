@@ -16,6 +16,7 @@ import {
   type ChatRepository,
   createChatService,
 } from "../services/chatService.js";
+import { createInningsSummaryService } from "../services/inningsSummaryService.js";
 import { createLlmService } from "../services/llmService.js";
 import {
   createMatchService,
@@ -180,6 +181,11 @@ describe("M5 Moderated Fan Chat, Rate Limiting & WS Broadcast", () => {
       repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
       llmService: baseLlm,
     });
+    const inningsSummaryService = createInningsSummaryService({
+      summaryRepo: { upsertSummary: async () => { throw new Error("Unused"); }, getSummaries: async () => [] },
+      statsRepo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: baseLlm,
+    });
     const app = createApp({
       authService,
       matchService,
@@ -187,6 +193,7 @@ describe("M5 Moderated Fan Chat, Rate Limiting & WS Broadcast", () => {
       predictionService,
       chatService,
       askMatchService,
+      inningsSummaryService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);

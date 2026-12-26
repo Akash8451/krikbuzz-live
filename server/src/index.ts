@@ -9,6 +9,10 @@ import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
 import { createChatService, createPgChatRepository } from "./services/chatService.js";
 import { createCommentaryService, createPgCommentaryRepository } from "./services/commentaryService.js";
+import {
+  createInningsSummaryService,
+  createPgInningsSummaryRepository,
+} from "./services/inningsSummaryService.js";
 import { createLlmService } from "./services/llmService.js";
 import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
 import { createAskMatchService, createPgMatchStatsRepository } from "./services/matchStatsService.js";
@@ -20,7 +24,7 @@ import {
 } from "./services/predictionService.js";
 import { createInMemoryRateLimiter, createRedisRateLimiter } from "./services/rateLimiter.js";
 import { createPgSimulatorStore, createSimulatorService } from "./services/simulatorService.js";
-import { createWsHub } from "./ws/wsHub.js";
+import { createWsHub, MATCH_EVENTS_CHANNEL, type WsPubSubAdapter } from "./ws/wsHub.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load server/.env or cwd .env first, then fall back to repo root .env without overriding explicit env vars.
@@ -66,17 +70,34 @@ async function main() {
     keyPrefix: "chat:rl:",
   });
   let redis: Redis | null = null;
+  let redisPub: Redis | null = null;
+  let redisSub: Redis | null = null;
+  let wsPubSub: WsPubSubAdapter | undefined;
   let rateLimiter = inMemoryLimiter;
   if (config.redisUrl) {
     redis = new Redis(config.redisUrl, {
       lazyConnect: true,
       maxRetriesPerRequest: 2,
     });
+    redisPub = new Redis(config.redisUrl, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 2,
+    });
+    redisSub = new Redis(config.redisUrl, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 2,
+    });
     redis.on("error", (err) => {
-      console.warn("[krikbuzz-redis] error:", err.message);
+      console.warn("[krikbuzz-redis] rate-limiter error:", err.message);
+    });
+    redisPub.on("error", (err) => {
+      console.warn("[krikbuzz-redis] pub error:", err.message);
+    });
+    redisSub.on("error", (err) => {
+      console.warn("[krikbuzz-redis] sub error:", err.message);
     });
     try {
-      await redis.connect();
+      await Promise.all([redis.connect(), redisPub.connect(), redisSub.connect()]);
       await redis.ping();
       rateLimiter = createRedisRateLimiter(redis, {
         limit: 5,
@@ -84,10 +105,15 @@ async function main() {
         keyPrefix: "chat:rl:",
         fallback: inMemoryLimiter,
       });
-      console.log("[krikbuzz-server] Redis rate limiter connected");
+      wsPubSub = {
+        pub: redisPub,
+        sub: redisSub,
+        channel: MATCH_EVENTS_CHANNEL,
+      };
+      console.log(`[krikbuzz-server] Redis connected (rate limiter + Pub/Sub ${MATCH_EVENTS_CHANNEL})`);
     } catch (err) {
       console.warn(
-        "[krikbuzz-server] Redis unavailable at startup; using in-memory chat rate limiter fallback:",
+        "[krikbuzz-server] Redis unavailable at startup; using in-memory limiter and local-only WS hub:",
         err instanceof Error ? err.message : err,
       );
       rateLimiter = createRedisRateLimiter(redis, {
@@ -96,9 +122,13 @@ async function main() {
         keyPrefix: "chat:rl:",
         fallback: inMemoryLimiter,
       });
+      redisPub.disconnect();
+      redisSub.disconnect();
+      redisPub = null;
+      redisSub = null;
     }
   } else {
-    console.warn("[krikbuzz-server] REDIS_URL not set; using in-memory chat rate limiter");
+    console.warn("[krikbuzz-server] REDIS_URL not set; using in-memory limiter and local-only WS hub");
   }
 
   const llmService = createLlmService(config.llm);
@@ -126,9 +156,19 @@ async function main() {
     },
   });
 
+  const statsRepo = createPgMatchStatsRepository(pool);
   const askMatchService = createAskMatchService({
-    repo: createPgMatchStatsRepository(pool),
+    repo: statsRepo,
     llmService,
+  });
+
+  const inningsSummaryService = createInningsSummaryService({
+    summaryRepo: createPgInningsSummaryRepository(pool),
+    statsRepo,
+    llmService,
+    onSummaryReady: (matchId, innings, highlights) => {
+      wsHub?.broadcastInningsSummary(matchId, innings, highlights);
+    },
   });
 
   const simulatorService = createSimulatorService({
@@ -141,9 +181,10 @@ async function main() {
     intervalMs: config.simulatorIntervalMs,
     demoMatchId: "demo",
     onBallEmitted: (event) => {
-      // M3: Broadcast ball immediately; M6a: generate 1-line commentary asynchronously without blocking.
+      // M3: Broadcast ball immediately; M6a: commentary async; G2: innings summary async on innings end.
       wsHub?.broadcastBall(event);
       commentaryService.scheduleForBall(event);
+      inningsSummaryService.scheduleForBall(event);
     },
     onLeaderboardUpdated: (matchId, leaderboard) => {
       wsHub?.broadcastLeaderboard(matchId, leaderboard);
@@ -157,10 +198,17 @@ async function main() {
     predictionService,
     chatService,
     askMatchService,
+    inningsSummaryService,
     jwtSecret: config.jwtSecret,
   });
   const server = http.createServer(app);
-  wsHub = createWsHub({ server, matchService });
+  wsHub = createWsHub({
+    server,
+    matchService,
+    instanceId: config.instanceId,
+    pubSub: wsPubSub,
+  });
+  await wsHub.pubSubReady;
 
   if (config.simulatorEnabled) {
     simulatorService.start();
@@ -180,9 +228,11 @@ async function main() {
     simulatorService.stop();
     await wsHub?.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (redis) {
-      await redis.quit().catch(() => redis?.disconnect());
-    }
+    await Promise.all([
+      redis?.quit().catch(() => redis?.disconnect()),
+      redisPub?.quit().catch(() => redisPub?.disconnect()),
+      redisSub?.quit().catch(() => redisSub?.disconnect()),
+    ]);
     await closePool(pool);
     process.exit(0);
   };

@@ -38,6 +38,7 @@ function makeBallEvent(overrides: Partial<BallRecord> = {}): EmittedBallEvent {
     scorecard: { runs: 42, wickets: 1, overs: "5.2", runRate: 7.88, legalBalls: 32, extras: 2 },
     inningsEnded: false,
     cycleReset: false,
+    previousCycleStartSeq: 0,
     completedOver: null,
   };
 }

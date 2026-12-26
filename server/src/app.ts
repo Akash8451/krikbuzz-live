@@ -5,6 +5,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createMatchesRouter } from "./routes/matches.js";
 import type { AuthService } from "./services/authService.js";
 import type { ChatService } from "./services/chatService.js";
+import type { InningsSummaryService } from "./services/inningsSummaryService.js";
 import type { MatchService } from "./services/matchService.js";
 import type { AskMatchService } from "./services/matchStatsService.js";
 import type { PredictionService } from "./services/predictionService.js";
@@ -17,6 +18,7 @@ export interface AppDependencies {
   predictionService: PredictionService;
   chatService: ChatService;
   askMatchService: AskMatchService;
+  inningsSummaryService: InningsSummaryService;
   jwtSecret: string;
 }
 
@@ -27,6 +29,7 @@ export function createApp({
   predictionService,
   chatService,
   askMatchService,
+  inningsSummaryService,
   jwtSecret,
 }: AppDependencies): Express {
   const app = express();
@@ -51,6 +54,7 @@ export function createApp({
       predictionService,
       chatService,
       askMatchService,
+      inningsSummaryService,
     }),
   );
 

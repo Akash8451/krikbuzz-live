@@ -1,19 +1,21 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
+import type { ChatMessage } from "../services/chatService.js";
 import { MatchError, type MatchService } from "../services/matchService.js";
+import type { LeaderboardEntry } from "../services/predictionService.js";
 import {
   type BallRecord,
   calculateRunRate,
   formatOvers,
   type Scorecard,
 } from "../services/scorecardService.js";
-import type { ChatMessage } from "../services/chatService.js";
-import type { LeaderboardEntry } from "../services/predictionService.js";
 import type { EmittedBallEvent } from "../services/simulatorService.js";
 
 const MAX_MATCH_ID_LEN = 100;
 const MAX_CATCHUP_BUFFER = 5000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+export const MATCH_EVENTS_CHANNEL = "krikbuzz:match:events";
 
 export interface WsBallEnvelope {
   type: "ball";
@@ -24,6 +26,33 @@ export interface WsBallEnvelope {
   ball: BallRecord;
   scorecard: Scorecard;
 }
+
+export interface PubSubClient {
+  publish(channel: string, message: string): Promise<number>;
+}
+
+export interface PubSubSubscriber {
+  subscribe(channel: string): Promise<unknown>;
+  unsubscribe(channel: string): Promise<unknown>;
+  on(event: "message", listener: (channel: string, message: string) => void): unknown;
+  off?(event: "message", listener: (channel: string, message: string) => void): unknown;
+  removeListener?(event: "message", listener: (channel: string, message: string) => void): unknown;
+}
+
+export interface WsPubSubAdapter {
+  pub: PubSubClient;
+  sub: PubSubSubscriber;
+  channel?: string;
+}
+
+type PubSubEnvelope =
+  | { originId: string; type: "ball"; matchId: string; seq: number; raw: string }
+  | {
+      originId: string;
+      type: "commentary" | "chat" | "leaderboard" | "innings_summary";
+      matchId: string;
+      raw: string;
+    };
 
 interface PreSerializedFrame {
   seq: number;
@@ -46,6 +75,8 @@ export interface WsHubOptions {
   matchService: MatchService;
   path?: string;
   heartbeatIntervalMs?: number;
+  instanceId?: string;
+  pubSub?: WsPubSubAdapter;
   // Test hook allowing deterministic verification of buffer-before-query interleaving.
   onBeforeCatchupQuery?: (matchId: string, since: number) => void | Promise<void>;
 }
@@ -137,8 +168,15 @@ export function createWsHub(options: WsHubOptions) {
     matchService,
     path = "/ws",
     heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
+    instanceId = "ws-node",
+    pubSub,
     onBeforeCatchupQuery,
   } = options;
+
+  // Append a unique suffix per hub instance so two nodes sharing the same .env INSTANCE_ID
+  // never accidentally filter out each other's Redis Pub/Sub messages.
+  const originId = `${instanceId}-${randomUUID().slice(0, 8)}`;
+  const channel = pubSub?.channel ?? MATCH_EVENTS_CHANNEL;
 
   // Disable perMessageDeflate so pre-serialized frames fan out across 50+ sockets with minimal CPU overhead.
   const wss = new WebSocketServer({ server, path, perMessageDeflate: false });
@@ -189,6 +227,82 @@ export function createWsHub(options: WsHubOptions) {
     }
     ws.close(1008, message);
   }
+
+  function deliverBallLocal(matchId: string, seq: number, raw: string): void {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    const frame: PreSerializedFrame = { seq, raw };
+    for (const conn of room) {
+      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
+        removeFromRoom(conn);
+        continue;
+      }
+
+      if (conn.phase === "catching_up") {
+        if (conn.buffer.length >= MAX_CATCHUP_BUFFER) {
+          removeFromRoom(conn);
+          conn.ws.terminate();
+          continue;
+        }
+        conn.buffer.push(frame);
+        continue;
+      }
+
+      if (frame.seq <= conn.lastSentSeq) continue;
+      if (safeSend(conn, frame.raw)) {
+        conn.lastSentSeq = frame.seq;
+      }
+    }
+  }
+
+  function deliverLiveOnlyLocal(matchId: string, raw: string): void {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    for (const conn of room) {
+      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
+        removeFromRoom(conn);
+        continue;
+      }
+      if (conn.phase !== "live") continue;
+      safeSend(conn, raw);
+    }
+  }
+
+  function publishEvent(envelope: PubSubEnvelope): void {
+    if (!pubSub) return;
+    void pubSub.pub.publish(channel, JSON.stringify(envelope)).catch((err) => {
+      console.warn(
+        `[krikbuzz-ws] Redis publish failed on ${channel}:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
+  }
+
+  const handlePubSubMessage = (msgChannel: string, message: string): void => {
+    if (msgChannel !== channel) return;
+    let parsed: PubSubEnvelope;
+    try {
+      parsed = JSON.parse(message) as PubSubEnvelope;
+    } catch {
+      return;
+    }
+    if (!parsed || parsed.originId === originId || typeof parsed.raw !== "string") return;
+
+    if (parsed.type === "ball" && typeof parsed.seq === "number") {
+      deliverBallLocal(parsed.matchId, parsed.seq, parsed.raw);
+      return;
+    }
+    deliverLiveOnlyLocal(parsed.matchId, parsed.raw);
+  };
+
+  const pubSubReady: Promise<void> = pubSub
+    ? (async () => {
+        pubSub.sub.on("message", handlePubSubMessage);
+        await pubSub.sub.subscribe(channel);
+      })()
+    : Promise.resolve();
 
   async function runCatchup(conn: ClientConn, since: number): Promise<void> {
     try {
@@ -315,41 +429,24 @@ export function createWsHub(options: WsHubOptions) {
     void runCatchup(conn, parsed.since);
   });
 
-  function broadcastBall(event: EmittedBallEvent): void {
-    const room = rooms.get(event.matchId);
-    if (!room || room.size === 0) return;
+  function hasLocalClients(matchId: string): boolean {
+    const room = rooms.get(matchId);
+    return Boolean(room && room.size > 0);
+  }
 
-    // Pre-serialize once per broadcast for all connected clients in this match room.
+  function broadcastBall(event: EmittedBallEvent): void {
+    // Always serialize and publish when Redis Pub/Sub is active even if this node has 0 local clients.
+    if (!hasLocalClients(event.matchId) && !pubSub) return;
+
     const raw = serializeLiveBallEvent(event);
     serializeCount += 1;
-    const frame: PreSerializedFrame = { seq: event.seq, raw };
 
-    for (const conn of room) {
-      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
-        removeFromRoom(conn);
-        continue;
-      }
-
-      if (conn.phase === "catching_up") {
-        if (conn.buffer.length >= MAX_CATCHUP_BUFFER) {
-          removeFromRoom(conn);
-          conn.ws.terminate();
-          continue;
-        }
-        conn.buffer.push(frame);
-        continue;
-      }
-
-      if (frame.seq <= conn.lastSentSeq) continue;
-      if (safeSend(conn, frame.raw)) {
-        conn.lastSentSeq = frame.seq;
-      }
-    }
+    deliverBallLocal(event.matchId, event.seq, raw);
+    publishEvent({ originId, type: "ball", matchId: event.matchId, seq: event.seq, raw });
   }
 
   function broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void {
-    const room = rooms.get(matchId);
-    if (!room || room.size === 0) return;
+    if (!hasLocalClients(matchId) && !pubSub) return;
 
     const raw = JSON.stringify({
       type: "leaderboard",
@@ -358,19 +455,12 @@ export function createWsHub(options: WsHubOptions) {
     });
     serializeCount += 1;
 
-    for (const conn of room) {
-      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
-        removeFromRoom(conn);
-        continue;
-      }
-      if (conn.phase !== "live") continue;
-      safeSend(conn, raw);
-    }
+    deliverLiveOnlyLocal(matchId, raw);
+    publishEvent({ originId, type: "leaderboard", matchId, raw });
   }
 
   function broadcastChat(matchId: string, message: ChatMessage): void {
-    const room = rooms.get(matchId);
-    if (!room || room.size === 0) return;
+    if (!hasLocalClients(matchId) && !pubSub) return;
 
     const raw = JSON.stringify({
       type: "chat",
@@ -379,19 +469,12 @@ export function createWsHub(options: WsHubOptions) {
     });
     serializeCount += 1;
 
-    for (const conn of room) {
-      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
-        removeFromRoom(conn);
-        continue;
-      }
-      if (conn.phase !== "live") continue;
-      safeSend(conn, raw);
-    }
+    deliverLiveOnlyLocal(matchId, raw);
+    publishEvent({ originId, type: "chat", matchId, raw });
   }
 
   function broadcastCommentary(matchId: string, seq: number, text: string): void {
-    const room = rooms.get(matchId);
-    if (!room || room.size === 0) return;
+    if (!hasLocalClients(matchId) && !pubSub) return;
 
     const raw = JSON.stringify({
       type: "commentary",
@@ -401,14 +484,27 @@ export function createWsHub(options: WsHubOptions) {
     });
     serializeCount += 1;
 
-    for (const conn of room) {
-      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
-        removeFromRoom(conn);
-        continue;
-      }
-      if (conn.phase !== "live") continue;
-      safeSend(conn, raw);
-    }
+    deliverLiveOnlyLocal(matchId, raw);
+    publishEvent({ originId, type: "commentary", matchId, raw });
+  }
+
+  function broadcastInningsSummary(
+    matchId: string,
+    innings: 1 | 2,
+    highlights: [string, string, string],
+  ): void {
+    if (!hasLocalClients(matchId) && !pubSub) return;
+
+    const raw = JSON.stringify({
+      type: "innings_summary",
+      matchId,
+      innings,
+      highlights,
+    });
+    serializeCount += 1;
+
+    deliverLiveOnlyLocal(matchId, raw);
+    publishEvent({ originId, type: "innings_summary", matchId, raw });
   }
 
   const heartbeat = setInterval(() => {
@@ -445,6 +541,11 @@ export function createWsHub(options: WsHubOptions) {
 
   async function close(): Promise<void> {
     clearInterval(heartbeat);
+    if (pubSub) {
+      pubSub.sub.off?.("message", handlePubSubMessage);
+      pubSub.sub.removeListener?.("message", handlePubSubMessage);
+      await pubSub.sub.unsubscribe(channel).catch(() => {});
+    }
     for (const room of rooms.values()) {
       for (const conn of room) {
         conn.phase = "closed";
@@ -457,10 +558,13 @@ export function createWsHub(options: WsHubOptions) {
   }
 
   return {
+    originId,
+    pubSubReady,
     broadcastBall,
     broadcastLeaderboard,
     broadcastChat,
     broadcastCommentary,
+    broadcastInningsSummary,
     getClientCount,
     getSerializeCount,
     close,

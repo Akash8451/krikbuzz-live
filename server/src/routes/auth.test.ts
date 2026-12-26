@@ -12,6 +12,7 @@ import {
   type UserRepository,
 } from "../services/authService.js";
 import { createChatService } from "../services/chatService.js";
+import { createInningsSummaryService } from "../services/inningsSummaryService.js";
 import { createLlmService } from "../services/llmService.js";
 import { createMatchService, type MatchRecord, type MatchRepository } from "../services/matchService.js";
 import { createAskMatchService } from "../services/matchStatsService.js";
@@ -187,6 +188,11 @@ describe("M1 Auth & RBAC HTTP routes", () => {
       repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
       llmService: createLlmService(),
     });
+    const inningsSummaryService = createInningsSummaryService({
+      summaryRepo: { upsertSummary: async () => { throw new Error("Unused"); }, getSummaries: async () => [] },
+      statsRepo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService: createMatchService(matchRepo),
@@ -194,6 +200,7 @@ describe("M1 Auth & RBAC HTTP routes", () => {
       predictionService,
       chatService,
       askMatchService,
+      inningsSummaryService,
       jwtSecret: TEST_SECRET,
     });
     server = app.listen(0, "127.0.0.1");

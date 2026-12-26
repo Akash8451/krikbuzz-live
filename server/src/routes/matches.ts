@@ -2,6 +2,7 @@ import { Router, type RequestHandler } from "express";
 import { z, ZodError } from "zod";
 import type { UserRole } from "../services/authService.js";
 import { ChatError, type ChatService } from "../services/chatService.js";
+import type { InningsSummaryService } from "../services/inningsSummaryService.js";
 import { MatchError, type MatchService } from "../services/matchService.js";
 import type { AskMatchService } from "../services/matchStatsService.js";
 import type { PredictionService } from "../services/predictionService.js";
@@ -28,6 +29,7 @@ export interface MatchesRouterDeps {
   predictionService: PredictionService;
   chatService: ChatService;
   askMatchService: AskMatchService;
+  inningsSummaryService: InningsSummaryService;
 }
 
 function getParamId(raw: string | string[] | undefined): string | undefined {
@@ -49,6 +51,7 @@ export function createMatchesRouter({
   predictionService,
   chatService,
   askMatchService,
+  inningsSummaryService,
 }: MatchesRouterDeps): Router {
   const router = Router();
 
@@ -208,6 +211,26 @@ export function createMatchesRouter({
         });
         return;
       }
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  // G2: Fetch grounded AI innings summaries for a match
+  router.get("/:id/summaries", async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      const summaries = await inningsSummaryService.getSummaries(idResult.data);
+      res.status(200).json({ summaries });
+    } catch (err) {
       if (err instanceof MatchError) {
         res.status(err.statusCode).json({ error: err.message, code: err.code });
         return;
