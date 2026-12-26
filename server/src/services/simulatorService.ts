@@ -11,11 +11,13 @@ import {
 } from "./matchService.js";
 import {
   type BallRecord,
+  computeOverRuns,
   computeScorecard,
   deriveIsLegal,
   type ExtraType,
   type Scorecard,
 } from "./scorecardService.js";
+import type { CompletedOverInfo, LeaderboardEntry } from "./predictionService.js";
 
 export const extraTypeSchema = z.enum(["wide", "noball", "bye", "legbye"]);
 
@@ -54,6 +56,7 @@ export interface EmittedBallEvent {
   scorecard: Scorecard;
   inningsEnded: boolean;
   cycleReset: boolean;
+  completedOver: CompletedOverInfo | null;
 }
 
 export interface NewBallInsert {
@@ -82,6 +85,11 @@ export interface MatchStateUpdate {
   metadata: MatchMetadata;
 }
 
+export interface OverCompletionOutcome {
+  scoredCount: number;
+  leaderboard: LeaderboardEntry[];
+}
+
 export interface SimulatorTx {
   lockMatch(matchId: string): Promise<MatchRecord | null>;
   getBallsForInnings(
@@ -91,6 +99,7 @@ export interface SimulatorTx {
   ): Promise<BallRecord[]>;
   insertBall(ball: NewBallInsert): Promise<BallRecord>;
   updateMatchState(update: MatchStateUpdate): Promise<void>;
+  onOverCompleted?(info: CompletedOverInfo): Promise<OverCompletionOutcome | null>;
 }
 
 export type SimulatorStore = <T>(work: (tx: SimulatorTx) => Promise<T>) => Promise<T>;
@@ -341,6 +350,7 @@ export interface TransitionResult {
   scorecard: Scorecard;
   inningsEnded: boolean;
   cycleReset: boolean;
+  completedOver: CompletedOverInfo | null;
 }
 
 export function planNextDelivery(
@@ -400,6 +410,22 @@ export function planNextDelivery(
   const inningsComplete =
     scorecard.wickets >= 10 || scorecard.legalBalls >= maxLegalBalls || targetChased;
 
+  const overCompleted = (newBall.isLegal && newBall.ballInOver >= 6) || inningsComplete;
+  const buildCompletedOver = (cycleReset: boolean): CompletedOverInfo | null =>
+    overCompleted
+      ? {
+          matchId: match.id,
+          innings: newBall.innings,
+          overNumber: newBall.overNumber,
+          actualRuns: computeOverRuns(
+            [...existingInningsBalls, newBall],
+            newBall.innings,
+            newBall.overNumber,
+          ),
+          cycleReset,
+        }
+      : null;
+
   if (inningsComplete && match.currentInnings === 1) {
     const secondTeams = getTeamsForInnings(match, 2);
     return {
@@ -407,6 +433,7 @@ export function planNextDelivery(
       scorecard,
       inningsEnded: true,
       cycleReset: false,
+      completedOver: buildCompletedOver(false),
       nextState: {
         matchId: match.id,
         currentInnings: 2,
@@ -445,6 +472,7 @@ export function planNextDelivery(
       scorecard,
       inningsEnded: true,
       cycleReset: true,
+      completedOver: buildCompletedOver(true),
       nextState: {
         matchId: match.id,
         currentInnings: 1,
@@ -496,6 +524,7 @@ export function planNextDelivery(
     scorecard,
     inningsEnded: false,
     cycleReset: false,
+    completedOver: buildCompletedOver(false),
     nextState: {
       matchId: match.id,
       currentInnings: match.currentInnings,
@@ -518,7 +547,17 @@ export function planNextDelivery(
   };
 }
 
-export function createPgSimulatorStore(pool: pg.Pool): SimulatorStore {
+export interface PgSimulatorStoreOptions {
+  onOverCompletedInTx?: (
+    client: pg.PoolClient,
+    info: CompletedOverInfo,
+  ) => Promise<OverCompletionOutcome | null>;
+}
+
+export function createPgSimulatorStore(
+  pool: pg.Pool,
+  options: PgSimulatorStoreOptions = {},
+): SimulatorStore {
   return async <T>(work: (tx: SimulatorTx) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
     try {
@@ -604,6 +643,10 @@ export function createPgSimulatorStore(pool: pg.Pool): SimulatorStore {
             ],
           );
         },
+
+        onOverCompleted: options.onOverCompletedInTx
+          ? (info) => options.onOverCompletedInTx!(client, info)
+          : undefined,
       };
 
       const value = await work(tx);
@@ -625,6 +668,7 @@ export interface SimulatorServiceOptions {
   rng?: () => number;
   // Extension hook used by M3 (WS hub) and M6 (async commentary) without coupling M2 to them.
   onBallEmitted?: (event: EmittedBallEvent) => void;
+  onLeaderboardUpdated?: (matchId: string, leaderboard: LeaderboardEntry[]) => void;
   onError?: (err: unknown) => void;
 }
 
@@ -635,6 +679,7 @@ export function createSimulatorService(options: SimulatorServiceOptions) {
     demoMatchId = "demo",
     rng = Math.random,
     onBallEmitted,
+    onLeaderboardUpdated,
     onError = (err) => console.error("[krikbuzz-simulator] tick error:", err),
   } = options;
 
@@ -645,7 +690,7 @@ export function createSimulatorService(options: SimulatorServiceOptions) {
     matchId: string,
     override?: SimulateBallOverride,
   ): Promise<EmittedBallEvent> {
-    const event = await store(async (tx) => {
+    const { event, overOutcome } = await store(async (tx) => {
       const match = await tx.lockMatch(matchId);
       if (!match) {
         throw new MatchError(404, "MATCH_NOT_FOUND", `Match '${matchId}' not found`);
@@ -662,18 +707,30 @@ export function createSimulatorService(options: SimulatorServiceOptions) {
       const savedBall = await tx.insertBall(transition.newBall);
       await tx.updateMatchState(transition.nextState);
 
+      let outcome: OverCompletionOutcome | null = null;
+      if (transition.completedOver && tx.onOverCompleted) {
+        outcome = await tx.onOverCompleted(transition.completedOver);
+      }
+
       return {
-        matchId: match.id,
-        seq: savedBall.seq,
-        emittedAt: new Date(savedBall.emittedAt).getTime(),
-        ball: savedBall,
-        scorecard: transition.scorecard,
-        inningsEnded: transition.inningsEnded,
-        cycleReset: transition.cycleReset,
+        event: {
+          matchId: match.id,
+          seq: savedBall.seq,
+          emittedAt: new Date(savedBall.emittedAt).getTime(),
+          ball: savedBall,
+          scorecard: transition.scorecard,
+          inningsEnded: transition.inningsEnded,
+          cycleReset: transition.cycleReset,
+          completedOver: transition.completedOver,
+        },
+        overOutcome: outcome,
       };
     });
 
     onBallEmitted?.(event);
+    if (overOutcome && overOutcome.scoredCount > 0) {
+      onLeaderboardUpdated?.(event.matchId, overOutcome.leaderboard);
+    }
     return event;
   }
 

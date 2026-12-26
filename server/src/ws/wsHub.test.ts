@@ -62,6 +62,7 @@ function makeEvent(balls: BallRecord[], latest: BallRecord): EmittedBallEvent {
     scorecard: computeScorecard(balls),
     inningsEnded: false,
     cycleReset: false,
+    completedOver: null,
   };
 }
 

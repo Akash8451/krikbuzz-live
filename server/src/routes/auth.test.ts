@@ -12,6 +12,7 @@ import {
   type UserRepository,
 } from "../services/authService.js";
 import { createMatchService, type MatchRecord, type MatchRepository } from "../services/matchService.js";
+import { createPredictionService } from "../services/predictionService.js";
 import {
   createSimulatorService,
   type SimulatorStore,
@@ -160,10 +161,18 @@ describe("M1 Auth & RBAC HTTP routes", () => {
         return (mem.balls.get(id) ?? []).filter((b) => b.innings === innings && b.seq > afterSeq);
       },
     };
+    const predictionService = createPredictionService({
+      withTransaction: () => {
+        throw new Error("Unused in auth.test.ts");
+      },
+      getMatchById: async () => null,
+      getLeaderboard: async () => [],
+    });
     const app = createApp({
       authService,
       matchService: createMatchService(matchRepo),
       simulatorService: createSimulatorService({ store: mem.store }),
+      predictionService,
       jwtSecret: TEST_SECRET,
     });
     server = app.listen(0, "127.0.0.1");

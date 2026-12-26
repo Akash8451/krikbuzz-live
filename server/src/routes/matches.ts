@@ -2,6 +2,7 @@ import { Router, type RequestHandler } from "express";
 import { z, ZodError } from "zod";
 import type { UserRole } from "../services/authService.js";
 import { MatchError, type MatchService } from "../services/matchService.js";
+import type { PredictionService } from "../services/predictionService.js";
 import {
   simulateBallOverrideSchema,
   type SimulatorService,
@@ -22,6 +23,7 @@ export interface MatchesRouterDeps {
   requireRole: (...roles: UserRole[]) => RequestHandler;
   matchService: MatchService;
   simulatorService: SimulatorService;
+  predictionService: PredictionService;
 }
 
 function getParamId(raw: string | string[] | undefined): string | undefined {
@@ -40,6 +42,7 @@ export function createMatchesRouter({
   requireRole,
   matchService,
   simulatorService,
+  predictionService,
 }: MatchesRouterDeps): Router {
   const router = Router();
 
@@ -75,6 +78,63 @@ export function createMatchesRouter({
 
       const balls = await matchService.getBallsSince(idResult.data, sinceResult.data);
       res.status(200).json({ balls });
+    } catch (err) {
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  // M4: Submit over runs bucket prediction (locked server-side once over starts, 1 per user per over)
+  router.post("/:id/predictions", requireAuth, async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      if (!req.user) {
+        res.status(401).json({ error: "Authentication required", code: "MISSING_TOKEN" });
+        return;
+      }
+
+      const prediction = await predictionService.submitPrediction(
+        idResult.data,
+        req.user.id,
+        req.body ?? {},
+      );
+      res.status(201).json({ prediction });
+    } catch (err) {
+      if (err instanceof ZodError) {
+        res.status(400).json({
+          error: "Validation failed",
+          code: "VALIDATION_ERROR",
+          details: formatZodIssues(err),
+        });
+        return;
+      }
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  // M4: Match leaderboard ranked by total awarded points
+  router.get("/:id/leaderboard", async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      const leaderboard = await predictionService.getLeaderboard(idResult.data);
+      res.status(200).json({ leaderboard });
     } catch (err) {
       if (err instanceof MatchError) {
         res.status(err.statusCode).json({ error: err.message, code: err.code });

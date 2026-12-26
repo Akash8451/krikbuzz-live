@@ -7,6 +7,12 @@ import { loadConfig } from "./config.js";
 import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
 import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
+import {
+  buildPredictionTxFromClient,
+  createPgPredictionStore,
+  createPredictionService,
+  scoreCompletedOverInTx,
+} from "./services/predictionService.js";
 import { createPgSimulatorStore, createSimulatorService } from "./services/simulatorService.js";
 import { createWsHub } from "./ws/wsHub.js";
 
@@ -45,15 +51,25 @@ async function main() {
   const matchService = createMatchService(matchRepo);
   await matchService.ensureDemoMatch();
 
+  const predictionService = createPredictionService(createPgPredictionStore(pool));
+
   // Declare wsHub lazily via closure so simulatorService -> wsHub has no circular dependency.
   let wsHub: ReturnType<typeof createWsHub> | null = null;
 
   const simulatorService = createSimulatorService({
-    store: createPgSimulatorStore(pool),
+    store: createPgSimulatorStore(pool, {
+      onOverCompletedInTx: async (client, info) => {
+        const result = await scoreCompletedOverInTx(buildPredictionTxFromClient(client), info);
+        return { scoredCount: result.scoredCount, leaderboard: result.leaderboard };
+      },
+    }),
     intervalMs: config.simulatorIntervalMs,
     demoMatchId: "demo",
     onBallEmitted: (event) => {
       wsHub?.broadcastBall(event);
+    },
+    onLeaderboardUpdated: (matchId, leaderboard) => {
+      wsHub?.broadcastLeaderboard(matchId, leaderboard);
     },
   });
 
@@ -61,6 +77,7 @@ async function main() {
     authService,
     matchService,
     simulatorService,
+    predictionService,
     jwtSecret: config.jwtSecret,
   });
   const server = http.createServer(app);

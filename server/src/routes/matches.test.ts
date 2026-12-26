@@ -15,6 +15,7 @@ import {
   type MatchRecord,
   type MatchRepository,
 } from "../services/matchService.js";
+import { createPredictionService } from "../services/predictionService.js";
 import {
   createSimulatorService,
   type SimulatorStore,
@@ -146,6 +147,13 @@ describe("M2 Matches, Balls Replay, and Simulate HTTP routes", () => {
     bcryptRounds: 4,
   });
   const matchService = createMatchService(matchRepo);
+  const predictionService = createPredictionService({
+    withTransaction: () => {
+      throw new Error("Unused in matches.test.ts");
+    },
+    getMatchById: async () => null,
+    getLeaderboard: async () => [],
+  });
   const simulatorService = createSimulatorService({ store: mem.store });
 
   let server: Server;
@@ -189,6 +197,7 @@ describe("M2 Matches, Balls Replay, and Simulate HTTP routes", () => {
       authService,
       matchService,
       simulatorService,
+      predictionService,
       jwtSecret: TEST_SECRET,
     });
     server = app.listen(0, "127.0.0.1");

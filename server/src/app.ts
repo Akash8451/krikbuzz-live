@@ -5,12 +5,14 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createMatchesRouter } from "./routes/matches.js";
 import type { AuthService } from "./services/authService.js";
 import type { MatchService } from "./services/matchService.js";
+import type { PredictionService } from "./services/predictionService.js";
 import type { SimulatorService } from "./services/simulatorService.js";
 
 export interface AppDependencies {
   authService: AuthService;
   matchService: MatchService;
   simulatorService: SimulatorService;
+  predictionService: PredictionService;
   jwtSecret: string;
 }
 
@@ -18,6 +20,7 @@ export function createApp({
   authService,
   matchService,
   simulatorService,
+  predictionService,
   jwtSecret,
 }: AppDependencies): Express {
   const app = express();
@@ -34,7 +37,13 @@ export function createApp({
   app.use("/api/auth", createAuthRouter(authService));
   app.use(
     "/api/matches",
-    createMatchesRouter({ requireAuth, requireRole, matchService, simulatorService }),
+    createMatchesRouter({
+      requireAuth,
+      requireRole,
+      matchService,
+      simulatorService,
+      predictionService,
+    }),
   );
 
   // Malformed JSON payload handler

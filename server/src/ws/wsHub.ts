@@ -7,6 +7,7 @@ import {
   formatOvers,
   type Scorecard,
 } from "../services/scorecardService.js";
+import type { LeaderboardEntry } from "../services/predictionService.js";
 import type { EmittedBallEvent } from "../services/simulatorService.js";
 
 const MAX_MATCH_ID_LEN = 100;
@@ -345,6 +346,27 @@ export function createWsHub(options: WsHubOptions) {
     }
   }
 
+  function broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    const raw = JSON.stringify({
+      type: "leaderboard",
+      matchId,
+      leaderboard,
+    });
+    serializeCount += 1;
+
+    for (const conn of room) {
+      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
+        removeFromRoom(conn);
+        continue;
+      }
+      if (conn.phase !== "live") continue;
+      safeSend(conn, raw);
+    }
+  }
+
   const heartbeat = setInterval(() => {
     for (const room of rooms.values()) {
       for (const conn of room) {
@@ -392,6 +414,7 @@ export function createWsHub(options: WsHubOptions) {
 
   return {
     broadcastBall,
+    broadcastLeaderboard,
     getClientCount,
     getSerializeCount,
     close,
