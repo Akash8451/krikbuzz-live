@@ -214,10 +214,28 @@ export function createMatchService(repo: MatchRepository) {
     return repo.getBallsSince(matchId, sinceSeq);
   }
 
+  async function getMatchById(matchId: string): Promise<MatchRecord | null> {
+    return repo.getMatchById(matchId);
+  }
+
+  async function getPriorInningsBalls(
+    match: MatchRecord,
+    innings: 1 | 2,
+    upToSeq: number,
+  ): Promise<BallRecord[]> {
+    const cycleStartSeq =
+      typeof match.metadata.cycleStartSeq === "number" ? match.metadata.cycleStartSeq : 0;
+    if (upToSeq <= cycleStartSeq) return [];
+    const balls = await repo.getBallsForInnings(match.id, innings, cycleStartSeq);
+    return balls.filter((b) => b.seq <= upToSeq);
+  }
+
   return {
     ensureDemoMatch,
     listMatches,
+    getMatchById,
     getBallsSince,
+    getPriorInningsBalls,
   };
 }
 

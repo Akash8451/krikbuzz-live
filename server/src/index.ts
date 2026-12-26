@@ -2,13 +2,13 @@ import dotenv from "dotenv";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WebSocketServer } from "ws";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
 import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
 import { createPgSimulatorStore, createSimulatorService } from "./services/simulatorService.js";
+import { createWsHub } from "./ws/wsHub.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load server/.env or cwd .env first, then fall back to repo root .env without overriding explicit env vars.
@@ -45,11 +45,26 @@ async function main() {
   const matchService = createMatchService(matchRepo);
   await matchService.ensureDemoMatch();
 
+  // Declare wsHub lazily via closure so simulatorService -> wsHub has no circular dependency.
+  let wsHub: ReturnType<typeof createWsHub> | null = null;
+
   const simulatorService = createSimulatorService({
     store: createPgSimulatorStore(pool),
     intervalMs: config.simulatorIntervalMs,
     demoMatchId: "demo",
+    onBallEmitted: (event) => {
+      wsHub?.broadcastBall(event);
+    },
   });
+
+  const app = createApp({
+    authService,
+    matchService,
+    simulatorService,
+    jwtSecret: config.jwtSecret,
+  });
+  const server = http.createServer(app);
+  wsHub = createWsHub({ server, matchService });
 
   if (config.simulatorEnabled) {
     simulatorService.start();
@@ -60,22 +75,6 @@ async function main() {
     console.log("[krikbuzz-server] demo simulator disabled via SIMULATOR_ENABLED=false");
   }
 
-  const app = createApp({
-    authService,
-    matchService,
-    simulatorService,
-    jwtSecret: config.jwtSecret,
-  });
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: "/ws" });
-
-  wss.on("connection", (ws, req) => {
-    const url = new URL(req.url || "/ws", `http://${req.headers.host}`);
-    const matchId = url.searchParams.get("matchId") || "demo";
-    const since = Number(url.searchParams.get("since") || "0");
-    ws.send(JSON.stringify({ type: "connected", matchId, since }));
-  });
-
   server.listen(config.port, () => {
     console.log(`[krikbuzz-server] listening on http://localhost:${config.port}`);
   });
@@ -83,7 +82,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     console.log(`[krikbuzz-server] received ${signal}, shutting down...`);
     simulatorService.stop();
-    wss.close();
+    await wsHub?.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closePool(pool);
     process.exit(0);
