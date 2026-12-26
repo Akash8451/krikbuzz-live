@@ -1,46 +1,126 @@
 import { Router, type RequestHandler } from "express";
-import { z } from "zod";
+import { z, ZodError } from "zod";
 import type { UserRole } from "../services/authService.js";
+import { MatchError, type MatchService } from "../services/matchService.js";
+import {
+  simulateBallOverrideSchema,
+  type SimulatorService,
+} from "../services/simulatorService.js";
 
 const matchIdSchema = z.string().trim().min(1).max(100);
-const simulatePayloadSchema = z.object({}).passthrough().optional();
+const sinceQuerySchema = z.preprocess(
+  (value) => (value === undefined || value === "" ? "0" : value),
+  z
+    .string()
+    .regex(/^\d+$/, "since must be a non-negative integer")
+    .transform((value) => Number.parseInt(value, 10))
+    .refine((value) => Number.isSafeInteger(value), "since is out of range"),
+);
 
 export interface MatchesRouterDeps {
   requireAuth: RequestHandler;
   requireRole: (...roles: UserRole[]) => RequestHandler;
+  matchService: MatchService;
+  simulatorService: SimulatorService;
 }
 
-export function createMatchesRouter({ requireAuth, requireRole }: MatchesRouterDeps): Router {
+function getParamId(raw: string | string[] | undefined): string | undefined {
+  return Array.isArray(raw) ? raw[0] : raw;
+}
+
+function formatZodIssues(err: ZodError) {
+  return err.issues.map((issue) => ({
+    field: issue.path.join("."),
+    message: issue.message,
+  }));
+}
+
+export function createMatchesRouter({
+  requireAuth,
+  requireRole,
+  matchService,
+  simulatorService,
+}: MatchesRouterDeps): Router {
   const router = Router();
 
-  // M1: Enforce admin-only access on /simulate (simulator engine arrives in M2).
-  router.post("/:id/simulate", requireAuth, requireRole("admin"), (req, res) => {
-    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const idResult = matchIdSchema.safeParse(rawId);
-    if (!idResult.success) {
-      res.status(400).json({
-        error: "Invalid match id",
-        code: "VALIDATION_ERROR",
-      });
-      return;
+  // M2: List matches (always includes 'demo') with deterministic current-innings scorecard
+  router.get("/", async (_req, res, next) => {
+    try {
+      const matches = await matchService.listMatches();
+      res.status(200).json({ matches });
+    } catch (err) {
+      next(err);
     }
+  });
 
-    const bodyResult = simulatePayloadSchema.safeParse(req.body);
-    if (!bodyResult.success) {
-      res.status(400).json({
-        error: "Invalid simulate payload",
-        code: "VALIDATION_ERROR",
-      });
-      return;
+  // M2: Replay balls strictly ordered by seq > since
+  router.get("/:id/balls", async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      const rawSince = Array.isArray(req.query.since) ? req.query.since[0] : req.query.since;
+      const sinceResult = sinceQuerySchema.safeParse(rawSince);
+      if (!sinceResult.success) {
+        res.status(400).json({
+          error: "Invalid since query parameter",
+          code: "VALIDATION_ERROR",
+          details: formatZodIssues(sinceResult.error),
+        });
+        return;
+      }
+
+      const balls = await matchService.getBallsSince(idResult.data, sinceResult.data);
+      res.status(200).json({ balls });
+    } catch (err) {
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
     }
+  });
 
-    res.status(200).json({
-      status: "ok",
-      matchId: idResult.data,
-      authorizedBy: req.user?.role,
-      simulatorActive: false,
-      message: "Admin access verified; ball simulator engine will be wired in M2.",
-    });
+  // M1/M2: Admin-only ball emission / simulation control
+  router.post("/:id/simulate", requireAuth, requireRole("admin"), async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      const bodyResult = simulateBallOverrideSchema.optional().safeParse(req.body ?? undefined);
+      if (!bodyResult.success) {
+        res.status(400).json({
+          error: "Invalid simulate payload",
+          code: "VALIDATION_ERROR",
+          details: formatZodIssues(bodyResult.error),
+        });
+        return;
+      }
+
+      const event = await simulatorService.emitNextBall(idResult.data, bodyResult.data);
+      res.status(200).json({
+        status: "ok",
+        matchId: event.matchId,
+        seq: event.seq,
+        emittedAt: event.emittedAt,
+        ball: event.ball,
+        scorecard: event.scorecard,
+        inningsEnded: event.inningsEnded,
+        cycleReset: event.cycleReset,
+      });
+    } catch (err) {
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
+    }
   });
 
   return router;

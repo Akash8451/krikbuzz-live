@@ -12,6 +12,11 @@ const envSchema = z.object({
   ADMIN_EMAIL: z.string().trim().email().optional(),
   ADMIN_PASSWORD: z.string().min(8).optional(),
   ADMIN_NAME: z.string().trim().min(1).max(80).default("Match Admin"),
+  SIMULATOR_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(2500),
 });
 
 export interface AppConfig {
@@ -21,6 +26,8 @@ export interface AppConfig {
   jwtSecret: string;
   jwtExpiresIn: string;
   bcryptRounds: number;
+  simulatorEnabled: boolean;
+  simulatorIntervalMs: number;
   admin?: {
     email: string;
     password: string;
@@ -45,6 +52,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ADMIN_EMAIL: emptyToUndefined(env.ADMIN_EMAIL),
     ADMIN_PASSWORD: emptyToUndefined(env.ADMIN_PASSWORD),
     ADMIN_NAME: emptyToUndefined(env.ADMIN_NAME),
+    SIMULATOR_ENABLED: emptyToUndefined(env.SIMULATOR_ENABLED)?.toLowerCase(),
+    SIMULATOR_INTERVAL_MS: emptyToUndefined(env.SIMULATOR_INTERVAL_MS),
   });
 
   if (!parsed.success) {
@@ -71,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jwtSecret: data.JWT_SECRET,
     jwtExpiresIn: data.JWT_EXPIRES_IN,
     bcryptRounds: data.BCRYPT_ROUNDS,
+    simulatorEnabled: data.SIMULATOR_ENABLED,
+    simulatorIntervalMs: data.SIMULATOR_INTERVAL_MS,
     admin:
       data.ADMIN_EMAIL && data.ADMIN_PASSWORD
         ? {

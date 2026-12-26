@@ -11,6 +11,60 @@ import {
   type UserRecord,
   type UserRepository,
 } from "../services/authService.js";
+import { createMatchService, type MatchRecord, type MatchRepository } from "../services/matchService.js";
+import {
+  createSimulatorService,
+  type SimulatorStore,
+  type SimulatorTx,
+} from "../services/simulatorService.js";
+import type { BallRecord } from "../services/scorecardService.js";
+
+function createInMemoryMatchStore(initialMatches: MatchRecord[]) {
+  const matches = new Map<string, MatchRecord>(initialMatches.map((m) => [m.id, structuredClone(m)]));
+  const balls = new Map<string, BallRecord[]>();
+  let nextId = 1;
+  const store: SimulatorStore = async <T>(work: (tx: SimulatorTx) => Promise<T>) => {
+    const tx: SimulatorTx = {
+      async lockMatch(matchId) {
+        const m = matches.get(matchId);
+        return m ? structuredClone(m) : null;
+      },
+      async getBallsForInnings(matchId, innings, afterSeq) {
+        return (balls.get(matchId) ?? [])
+          .filter((b) => b.innings === innings && b.seq > afterSeq)
+          .sort((a, b) => a.seq - b.seq);
+      },
+      async insertBall(ball) {
+        const saved: BallRecord = {
+          id: nextId++,
+          ...ball,
+          runsTotal: ball.runsBatter + ball.runsExtras,
+          commentary: null,
+          emittedAt: new Date().toISOString(),
+        };
+        const list = balls.get(ball.matchId) ?? [];
+        list.push(saved);
+        balls.set(ball.matchId, list);
+        return saved;
+      },
+      async updateMatchState(update) {
+        const current = matches.get(update.matchId);
+        if (!current) return;
+        matches.set(update.matchId, {
+          ...current,
+          currentInnings: update.currentInnings,
+          currentOver: update.currentOver,
+          currentBall: update.currentBall,
+          lastSeq: update.lastSeq,
+          metadata: structuredClone(update.metadata),
+          updatedAt: new Date().toISOString(),
+        });
+      },
+    };
+    return work(tx);
+  };
+  return { matches, balls, store };
+}
 
 const TEST_SECRET = "integration-test-jwt-secret-12345";
 const ADMIN_EMAIL = "admin@krikbuzz.live";
@@ -74,7 +128,44 @@ describe("M1 Auth & RBAC HTTP routes", () => {
   }
 
   beforeAll(async () => {
-    const app = createApp({ authService, jwtSecret: TEST_SECRET });
+    const now = new Date().toISOString();
+    const demoMatch: MatchRecord = {
+      id: "demo",
+      title: "India vs Australia — Demo T20 Live",
+      teamA: "IND",
+      teamB: "AUS",
+      status: "live",
+      currentInnings: 1,
+      currentOver: 0,
+      currentBall: 0,
+      totalOvers: 20,
+      lastSeq: 0,
+      metadata: {},
+      updatedAt: now,
+      createdAt: now,
+    };
+    const mem = createInMemoryMatchStore([demoMatch]);
+    const matchRepo: MatchRepository = {
+      async ensureDemoMatch() {},
+      async listMatches() {
+        return Array.from(mem.matches.values());
+      },
+      async getMatchById(id) {
+        return mem.matches.get(id) ?? null;
+      },
+      async getBallsSince(id, sinceSeq) {
+        return (mem.balls.get(id) ?? []).filter((b) => b.seq > sinceSeq);
+      },
+      async getBallsForInnings(id, innings, afterSeq) {
+        return (mem.balls.get(id) ?? []).filter((b) => b.innings === innings && b.seq > afterSeq);
+      },
+    };
+    const app = createApp({
+      authService,
+      matchService: createMatchService(matchRepo),
+      simulatorService: createSimulatorService({ store: mem.store }),
+      jwtSecret: TEST_SECRET,
+    });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const address = server.address() as AddressInfo;
@@ -202,7 +293,7 @@ describe("M1 Auth & RBAC HTTP routes", () => {
     const adminResBody = await requestJson("/api/matches/demo/simulate", {
       method: "POST",
       token: adminLogin.data?.token as string,
-      body: { runs: 4 },
+      body: { runsBatter: 4 },
     });
     expect(adminResBody.status).toBe(200);
     expect(adminResBody.data?.matchId).toBe("demo");

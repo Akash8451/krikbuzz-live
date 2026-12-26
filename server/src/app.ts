@@ -4,13 +4,22 @@ import { createAuthMiddleware } from "./middleware/auth.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createMatchesRouter } from "./routes/matches.js";
 import type { AuthService } from "./services/authService.js";
+import type { MatchService } from "./services/matchService.js";
+import type { SimulatorService } from "./services/simulatorService.js";
 
 export interface AppDependencies {
   authService: AuthService;
+  matchService: MatchService;
+  simulatorService: SimulatorService;
   jwtSecret: string;
 }
 
-export function createApp({ authService, jwtSecret }: AppDependencies): Express {
+export function createApp({
+  authService,
+  matchService,
+  simulatorService,
+  jwtSecret,
+}: AppDependencies): Express {
   const app = express();
   app.use(cors());
   app.use(express.json());
@@ -20,10 +29,13 @@ export function createApp({ authService, jwtSecret }: AppDependencies): Express 
     res.status(200).json({ status: "ok" });
   });
 
-  // M1: Auth & RBAC
+  // M1: Auth & RBAC; M2: Matches, ball replay, and admin simulate
   const { requireAuth, requireRole } = createAuthMiddleware(jwtSecret);
   app.use("/api/auth", createAuthRouter(authService));
-  app.use("/api/matches", createMatchesRouter({ requireAuth, requireRole }));
+  app.use(
+    "/api/matches",
+    createMatchesRouter({ requireAuth, requireRole, matchService, simulatorService }),
+  );
 
   // Malformed JSON payload handler
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {

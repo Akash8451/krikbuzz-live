@@ -7,6 +7,8 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
+import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
+import { createPgSimulatorStore, createSimulatorService } from "./services/simulatorService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load server/.env or cwd .env first, then fall back to repo root .env without overriding explicit env vars.
@@ -39,7 +41,31 @@ async function main() {
     console.warn("[krikbuzz-server] ADMIN_EMAIL/ADMIN_PASSWORD not set; skipping admin seed");
   }
 
-  const app = createApp({ authService, jwtSecret: config.jwtSecret });
+  const matchRepo = createPgMatchRepository(pool);
+  const matchService = createMatchService(matchRepo);
+  await matchService.ensureDemoMatch();
+
+  const simulatorService = createSimulatorService({
+    store: createPgSimulatorStore(pool),
+    intervalMs: config.simulatorIntervalMs,
+    demoMatchId: "demo",
+  });
+
+  if (config.simulatorEnabled) {
+    simulatorService.start();
+    console.log(
+      `[krikbuzz-server] demo simulator started (interval=${config.simulatorIntervalMs}ms)`,
+    );
+  } else {
+    console.log("[krikbuzz-server] demo simulator disabled via SIMULATOR_ENABLED=false");
+  }
+
+  const app = createApp({
+    authService,
+    matchService,
+    simulatorService,
+    jwtSecret: config.jwtSecret,
+  });
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: "/ws" });
 
@@ -56,6 +82,7 @@ async function main() {
 
   const shutdown = async (signal: string) => {
     console.log(`[krikbuzz-server] received ${signal}, shutting down...`);
+    simulatorService.stop();
     wss.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closePool(pool);
