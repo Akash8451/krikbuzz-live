@@ -10,12 +10,15 @@ import {
   type UserRecord,
   type UserRepository,
 } from "../services/authService.js";
+import { createChatService } from "../services/chatService.js";
+import { createLlmService } from "../services/llmService.js";
 import {
   createMatchService,
   type MatchRecord,
   type MatchRepository,
 } from "../services/matchService.js";
 import { createPredictionService } from "../services/predictionService.js";
+import { createInMemoryRateLimiter } from "../services/rateLimiter.js";
 import {
   createSimulatorService,
   type SimulatorStore,
@@ -193,11 +196,23 @@ describe("M2 Matches, Balls Replay, and Simulate HTTP routes", () => {
     });
     fanToken = fanSignup.token;
 
+    const chatService = createChatService({
+      repo: {
+        getMatchById: async () => null,
+        insertMessage: async () => {
+          throw new Error("Unused in matches.test.ts");
+        },
+        getLatestMessages: async () => [],
+      },
+      rateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService,
       simulatorService,
       predictionService,
+      chatService,
       jwtSecret: TEST_SECRET,
     });
     server = app.listen(0, "127.0.0.1");

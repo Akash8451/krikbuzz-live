@@ -17,6 +17,10 @@ const envSchema = z.object({
     .default("true")
     .transform((v) => v === "true"),
   SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(2500),
+  REDIS_URL: z.string().min(1).optional(),
+  LLM_PROVIDER: z.enum(["gemini", "openai"]).default("gemini"),
+  LLM_API_KEY: z.string().min(1).optional(),
+  LLM_MODEL: z.string().min(1).optional(),
 });
 
 export interface AppConfig {
@@ -28,6 +32,12 @@ export interface AppConfig {
   bcryptRounds: number;
   simulatorEnabled: boolean;
   simulatorIntervalMs: number;
+  redisUrl?: string;
+  llm: {
+    provider: "gemini" | "openai";
+    apiKey?: string;
+    model?: string;
+  };
   admin?: {
     email: string;
     password: string;
@@ -54,6 +64,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ADMIN_NAME: emptyToUndefined(env.ADMIN_NAME),
     SIMULATOR_ENABLED: emptyToUndefined(env.SIMULATOR_ENABLED)?.toLowerCase(),
     SIMULATOR_INTERVAL_MS: emptyToUndefined(env.SIMULATOR_INTERVAL_MS),
+    REDIS_URL: emptyToUndefined(env.REDIS_URL),
+    LLM_PROVIDER: emptyToUndefined(env.LLM_PROVIDER)?.toLowerCase(),
+    LLM_API_KEY: emptyToUndefined(env.LLM_API_KEY),
+    LLM_MODEL: emptyToUndefined(env.LLM_MODEL),
   });
 
   if (!parsed.success) {
@@ -82,6 +96,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     bcryptRounds: data.BCRYPT_ROUNDS,
     simulatorEnabled: data.SIMULATOR_ENABLED,
     simulatorIntervalMs: data.SIMULATOR_INTERVAL_MS,
+    redisUrl: data.REDIS_URL,
+    llm: {
+      provider: data.LLM_PROVIDER,
+      apiKey: data.LLM_API_KEY,
+      model: data.LLM_MODEL,
+    },
     admin:
       data.ADMIN_EMAIL && data.ADMIN_PASSWORD
         ? {

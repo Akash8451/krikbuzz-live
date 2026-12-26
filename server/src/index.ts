@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { Redis } from "ioredis";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +7,8 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
+import { createChatService, createPgChatRepository } from "./services/chatService.js";
+import { createLlmService } from "./services/llmService.js";
 import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
 import {
   buildPredictionTxFromClient,
@@ -13,6 +16,7 @@ import {
   createPredictionService,
   scoreCompletedOverInTx,
 } from "./services/predictionService.js";
+import { createInMemoryRateLimiter, createRedisRateLimiter } from "./services/rateLimiter.js";
 import { createPgSimulatorStore, createSimulatorService } from "./services/simulatorService.js";
 import { createWsHub } from "./ws/wsHub.js";
 
@@ -53,8 +57,64 @@ async function main() {
 
   const predictionService = createPredictionService(createPgPredictionStore(pool));
 
-  // Declare wsHub lazily via closure so simulatorService -> wsHub has no circular dependency.
+  // M5: Redis sliding-window rate limiter (5 msgs / 10s per user) with in-memory fallback.
+  const inMemoryLimiter = createInMemoryRateLimiter({
+    limit: 5,
+    windowMs: 10_000,
+    keyPrefix: "chat:rl:",
+  });
+  let redis: Redis | null = null;
+  let rateLimiter = inMemoryLimiter;
+  if (config.redisUrl) {
+    redis = new Redis(config.redisUrl, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 2,
+    });
+    redis.on("error", (err) => {
+      console.warn("[krikbuzz-redis] error:", err.message);
+    });
+    try {
+      await redis.connect();
+      await redis.ping();
+      rateLimiter = createRedisRateLimiter(redis, {
+        limit: 5,
+        windowMs: 10_000,
+        keyPrefix: "chat:rl:",
+        fallback: inMemoryLimiter,
+      });
+      console.log("[krikbuzz-server] Redis rate limiter connected");
+    } catch (err) {
+      console.warn(
+        "[krikbuzz-server] Redis unavailable at startup; using in-memory chat rate limiter fallback:",
+        err instanceof Error ? err.message : err,
+      );
+      rateLimiter = createRedisRateLimiter(redis, {
+        limit: 5,
+        windowMs: 10_000,
+        keyPrefix: "chat:rl:",
+        fallback: inMemoryLimiter,
+      });
+    }
+  } else {
+    console.warn("[krikbuzz-server] REDIS_URL not set; using in-memory chat rate limiter");
+  }
+
+  const llmService = createLlmService(config.llm);
+  console.log(
+    `[krikbuzz-server] LLM service ready (provider=${llmService.provider}, model=${llmService.model}, configured=${llmService.isConfigured()})`,
+  );
+
+  // Declare wsHub lazily via closure so services -> wsHub have no circular dependency.
   let wsHub: ReturnType<typeof createWsHub> | null = null;
+
+  const chatService = createChatService({
+    repo: createPgChatRepository(pool),
+    rateLimiter,
+    llmService,
+    onChatPosted: (matchId, message) => {
+      wsHub?.broadcastChat(matchId, message);
+    },
+  });
 
   const simulatorService = createSimulatorService({
     store: createPgSimulatorStore(pool, {
@@ -78,6 +138,7 @@ async function main() {
     matchService,
     simulatorService,
     predictionService,
+    chatService,
     jwtSecret: config.jwtSecret,
   });
   const server = http.createServer(app);
@@ -101,6 +162,9 @@ async function main() {
     simulatorService.stop();
     await wsHub?.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (redis) {
+      await redis.quit().catch(() => redis?.disconnect());
+    }
     await closePool(pool);
     process.exit(0);
   };

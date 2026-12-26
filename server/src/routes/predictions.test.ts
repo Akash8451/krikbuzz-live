@@ -11,12 +11,15 @@ import {
   type UserRecord,
   type UserRepository,
 } from "../services/authService.js";
+import { createChatService } from "../services/chatService.js";
+import { createLlmService } from "../services/llmService.js";
 import {
   createMatchService,
   MatchError,
   type MatchRecord,
   type MatchRepository,
 } from "../services/matchService.js";
+import { createInMemoryRateLimiter } from "../services/rateLimiter.js";
 import {
   createPredictionService,
   type LeaderboardEntry,
@@ -324,11 +327,23 @@ describe("M4 Predictions, Locking, Scoring & Leaderboard routes + WS push", () =
       })
     ).token;
 
+    const chatService = createChatService({
+      repo: {
+        getMatchById: async () => null,
+        insertMessage: async () => {
+          throw new Error("Unused in predictions.test.ts");
+        },
+        getLatestMessages: async () => [],
+      },
+      rateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService,
       simulatorService,
       predictionService,
+      chatService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);
