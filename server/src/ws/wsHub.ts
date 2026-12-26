@@ -389,6 +389,28 @@ export function createWsHub(options: WsHubOptions) {
     }
   }
 
+  function broadcastCommentary(matchId: string, seq: number, text: string): void {
+    const room = rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    const raw = JSON.stringify({
+      type: "commentary",
+      seq,
+      matchId,
+      text,
+    });
+    serializeCount += 1;
+
+    for (const conn of room) {
+      if (conn.phase === "closed" || conn.ws.readyState !== WebSocket.OPEN) {
+        removeFromRoom(conn);
+        continue;
+      }
+      if (conn.phase !== "live") continue;
+      safeSend(conn, raw);
+    }
+  }
+
   const heartbeat = setInterval(() => {
     for (const room of rooms.values()) {
       for (const conn of room) {
@@ -438,6 +460,7 @@ export function createWsHub(options: WsHubOptions) {
     broadcastBall,
     broadcastLeaderboard,
     broadcastChat,
+    broadcastCommentary,
     getClientCount,
     getSerializeCount,
     close,

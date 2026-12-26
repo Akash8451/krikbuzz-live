@@ -22,6 +22,7 @@ import {
   type MatchRecord,
   type MatchRepository,
 } from "../services/matchService.js";
+import { createAskMatchService } from "../services/matchStatsService.js";
 import { createPredictionService } from "../services/predictionService.js";
 import { createInMemoryRateLimiter } from "../services/rateLimiter.js";
 import { createSimulatorService } from "../services/simulatorService.js";
@@ -175,12 +176,17 @@ describe("M5 Moderated Fan Chat, Rate Limiting & WS Broadcast", () => {
       onChatPosted: (matchId, message) => wsHub?.broadcastChat(matchId, message),
     });
 
+    const askMatchService = createAskMatchService({
+      repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: baseLlm,
+    });
     const app = createApp({
       authService,
       matchService,
       simulatorService,
       predictionService,
       chatService,
+      askMatchService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);

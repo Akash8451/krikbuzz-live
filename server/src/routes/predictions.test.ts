@@ -19,6 +19,7 @@ import {
   type MatchRecord,
   type MatchRepository,
 } from "../services/matchService.js";
+import { createAskMatchService } from "../services/matchStatsService.js";
 import { createInMemoryRateLimiter } from "../services/rateLimiter.js";
 import {
   createPredictionService,
@@ -338,12 +339,17 @@ describe("M4 Predictions, Locking, Scoring & Leaderboard routes + WS push", () =
       rateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
       llmService: createLlmService(),
     });
+    const askMatchService = createAskMatchService({
+      repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService,
       simulatorService,
       predictionService,
       chatService,
+      askMatchService,
       jwtSecret: TEST_SECRET,
     });
     server = http.createServer(app);

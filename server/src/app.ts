@@ -6,6 +6,7 @@ import { createMatchesRouter } from "./routes/matches.js";
 import type { AuthService } from "./services/authService.js";
 import type { ChatService } from "./services/chatService.js";
 import type { MatchService } from "./services/matchService.js";
+import type { AskMatchService } from "./services/matchStatsService.js";
 import type { PredictionService } from "./services/predictionService.js";
 import type { SimulatorService } from "./services/simulatorService.js";
 
@@ -15,6 +16,7 @@ export interface AppDependencies {
   simulatorService: SimulatorService;
   predictionService: PredictionService;
   chatService: ChatService;
+  askMatchService: AskMatchService;
   jwtSecret: string;
 }
 
@@ -24,6 +26,7 @@ export function createApp({
   simulatorService,
   predictionService,
   chatService,
+  askMatchService,
   jwtSecret,
 }: AppDependencies): Express {
   const app = express();
@@ -47,6 +50,7 @@ export function createApp({
       simulatorService,
       predictionService,
       chatService,
+      askMatchService,
     }),
   );
 

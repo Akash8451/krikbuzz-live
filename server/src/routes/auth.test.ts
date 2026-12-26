@@ -14,6 +14,7 @@ import {
 import { createChatService } from "../services/chatService.js";
 import { createLlmService } from "../services/llmService.js";
 import { createMatchService, type MatchRecord, type MatchRepository } from "../services/matchService.js";
+import { createAskMatchService } from "../services/matchStatsService.js";
 import { createPredictionService } from "../services/predictionService.js";
 import { createInMemoryRateLimiter } from "../services/rateLimiter.js";
 import {
@@ -182,12 +183,17 @@ describe("M1 Auth & RBAC HTTP routes", () => {
       rateLimiter: createInMemoryRateLimiter({ limit: 5, windowMs: 10_000 }),
       llmService: createLlmService(),
     });
+    const askMatchService = createAskMatchService({
+      repo: { getMatchById: async () => null, getBallsAfterSeq: async () => [] },
+      llmService: createLlmService(),
+    });
     const app = createApp({
       authService,
       matchService: createMatchService(matchRepo),
       simulatorService: createSimulatorService({ store: mem.store }),
       predictionService,
       chatService,
+      askMatchService,
       jwtSecret: TEST_SECRET,
     });
     server = app.listen(0, "127.0.0.1");

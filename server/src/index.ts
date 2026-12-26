@@ -8,8 +8,10 @@ import { loadConfig } from "./config.js";
 import { closePool, createPool } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
 import { createChatService, createPgChatRepository } from "./services/chatService.js";
+import { createCommentaryService, createPgCommentaryRepository } from "./services/commentaryService.js";
 import { createLlmService } from "./services/llmService.js";
 import { createMatchService, createPgMatchRepository } from "./services/matchService.js";
+import { createAskMatchService, createPgMatchStatsRepository } from "./services/matchStatsService.js";
 import {
   buildPredictionTxFromClient,
   createPgPredictionStore,
@@ -116,6 +118,19 @@ async function main() {
     },
   });
 
+  const commentaryService = createCommentaryService({
+    repo: createPgCommentaryRepository(pool),
+    llmService,
+    onCommentaryReady: (matchId, seq, text) => {
+      wsHub?.broadcastCommentary(matchId, seq, text);
+    },
+  });
+
+  const askMatchService = createAskMatchService({
+    repo: createPgMatchStatsRepository(pool),
+    llmService,
+  });
+
   const simulatorService = createSimulatorService({
     store: createPgSimulatorStore(pool, {
       onOverCompletedInTx: async (client, info) => {
@@ -126,7 +141,9 @@ async function main() {
     intervalMs: config.simulatorIntervalMs,
     demoMatchId: "demo",
     onBallEmitted: (event) => {
+      // M3: Broadcast ball immediately; M6a: generate 1-line commentary asynchronously without blocking.
       wsHub?.broadcastBall(event);
+      commentaryService.scheduleForBall(event);
     },
     onLeaderboardUpdated: (matchId, leaderboard) => {
       wsHub?.broadcastLeaderboard(matchId, leaderboard);
@@ -139,6 +156,7 @@ async function main() {
     simulatorService,
     predictionService,
     chatService,
+    askMatchService,
     jwtSecret: config.jwtSecret,
   });
   const server = http.createServer(app);

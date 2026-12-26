@@ -3,6 +3,7 @@ import { z, ZodError } from "zod";
 import type { UserRole } from "../services/authService.js";
 import { ChatError, type ChatService } from "../services/chatService.js";
 import { MatchError, type MatchService } from "../services/matchService.js";
+import type { AskMatchService } from "../services/matchStatsService.js";
 import type { PredictionService } from "../services/predictionService.js";
 import {
   simulateBallOverrideSchema,
@@ -26,6 +27,7 @@ export interface MatchesRouterDeps {
   simulatorService: SimulatorService;
   predictionService: PredictionService;
   chatService: ChatService;
+  askMatchService: AskMatchService;
 }
 
 function getParamId(raw: string | string[] | undefined): string | undefined {
@@ -46,6 +48,7 @@ export function createMatchesRouter({
   simulatorService,
   predictionService,
   chatService,
+  askMatchService,
 }: MatchesRouterDeps): Router {
   const router = Router();
 
@@ -202,6 +205,34 @@ export function createMatchesRouter({
           ...(err.details?.category ? { category: err.details.category } : {}),
           ...(err.details?.reason ? { reason: err.details.reason } : {}),
           ...(err.details?.retryAfterMs ? { retryAfterMs: err.details.retryAfterMs } : {}),
+        });
+        return;
+      }
+      if (err instanceof MatchError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  // M6b: Grounded "Ask the match" Q&A (public or optional Bearer; strictly DB-grounded)
+  router.post("/:id/ask", async (req, res, next) => {
+    try {
+      const idResult = matchIdSchema.safeParse(getParamId(req.params.id));
+      if (!idResult.success) {
+        res.status(400).json({ error: "Invalid match id", code: "VALIDATION_ERROR" });
+        return;
+      }
+
+      const { answer } = await askMatchService.askMatch(idResult.data, req.body ?? {});
+      res.status(200).json({ answer });
+    } catch (err) {
+      if (err instanceof ZodError) {
+        res.status(400).json({
+          error: "Validation failed",
+          code: "VALIDATION_ERROR",
+          details: formatZodIssues(err),
         });
         return;
       }
