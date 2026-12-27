@@ -1,166 +1,103 @@
 # Krikbuzz Live
 
-A mobile-first, real-time cricket match centre featuring an infinite live ball simulator, gapless WebSocket catch-up replay, Redis Pub/Sub multi-instance scaling, over-by-over predictions with live leaderboard, Redis rate-limited and AI-moderated fan chat, non-blocking 1-line AI commentary, AI innings summaries, and strictly SQL-grounded "Ask the match" Q&A.
+Real-time, mobile-first cricket match centre with gapless WebSocket catch-up replay, transactional over predictions, moderated fan chat, and strictly SQL-grounded AI commentary and Q&A. Full endpoint and WebSocket payload specs live in [`contracts/api-and-ws.md`](contracts/api-and-ws.md).
 
-## Architecture Overview
+> **Live Demo:** `https://<your-app>.onrender.com` _(Render free tier may take ~30–50s to wake on the first request.)_
 
-- **Backend (`server/`)**: Node.js 22+, TypeScript, Express, native `ws` WebSockets, PostgreSQL 16 (`pg`), Redis 7 (`ioredis`), `bcryptjs`, `jsonwebtoken` (`HS256`), `zod`.
-  - Pure testable services under `server/src/services/` separated from HTTP routes (`server/src/routes/`) and the WebSocket hub (`server/src/ws/wsHub.ts`).
-  - `server/src/app.ts` automatically serves `web/dist` statically (with SPA fallback for non-`/api`, non-`/ws` routes) when built.
-- **Frontend (`web/`)**: React 19 + TypeScript + Vite mobile-first broadcast UI (sticky scoreboard header, recent-balls ribbon, 4 keyboard-accessible tabs on mobile / 2-column broadcast grid on desktop, native `<dialog>` auth modal, admin simulate controls).
-- **Bonus Features**:
-  - **PWA Offline Scorecard**: `web/public/manifest.webmanifest` + app-shell service worker (`web/public/sw.js`) + `localStorage` fallback caching `lastSeq`, scorecard, recent balls, and innings summaries.
-  - **Wicket Notifications**: Browser `Notification` API opt-in toggle firing strictly on live (non-replayed) `isWicket: true` deliveries.
-  - **Voice "Ask the Match"**: Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) microphone input with graceful hiding when unsupported.
-- **Infrastructure (`docker-compose.yml`)**: PostgreSQL 16 (auto-initialized from `db/migrations/001_init.sql` with the seeded `demo` match) + Redis 7 (AOF enabled).
+**Stack:** React 19 · TypeScript · Vite 6 · Node.js 22+ · Express · `ws` · PostgreSQL 16 (`pg`) · Redis 7 (`ioredis`) · Zod · Gemini / OpenAI
 
-### Directory Structure
+## Architecture
 
-```text
-krikbuzz-live/
-├── db/migrations/001_init.sql        # PostgreSQL schema + 'demo' match seed
-├── contracts/api-and-ws.md           # Locked REST & WebSocket contract
-├── server/src/
-│   ├── config.ts                     # Zod-validated env configuration
-│   ├── db.ts                         # PostgreSQL connection pool
-│   ├── app.ts                        # Express app + static web/dist serving
-│   ├── index.ts                      # Bootstrapping, admin seed, Redis Pub/Sub, graceful shutdown
-│   ├── middleware/auth.ts            # Bearer JWT requireAuth & requireRole
-│   ├── routes/                       # auth.ts, matches.ts + HTTP integration tests
-│   ├── services/                     # auth, scorecard, match, simulator, prediction,
-│   │                                 # rateLimiter, llm, chat, commentary, matchStats, inningsSummary
-│   └── ws/wsHub.ts                   # Gapless catch-up WS hub + Redis Pub/Sub scaling
-├── web/
-│   ├── public/                       # manifest.webmanifest, sw.js, icon.svg
-│   └── src/                          # components/, hooks/useMatchStream.ts, lib/, styles.css
-└── scripts/
-    ├── verify_contract.mjs           # End-to-end REST contract, RBAC, chat & /ask checks
-    └── ws_load_test.mjs              # 50-client WS latency & reconnect replay test
+```mermaid
+flowchart LR
+  Web["React 19 PWA (web/)"]
+  Server["Express API + WS Hub (server/)"]
+  PG["PostgreSQL 16 (matches, balls, predictions, chat, summaries; auto-migrated)"]
+  Redis["Redis 7 (optional Pub/Sub krikbuzz:match:events + rate limit)"]
+  LLM["Async LLM (Gemini / OpenAI / local fallback)"]
+
+  Web <-->|"REST /api/* + WS /ws?since=seq"| Server
+  Server <-->|"pg pool + FOR UPDATE tx"| PG
+  Server <-->|"Pub/Sub fan-out + 5/10s limiter"| Redis
+  Server -.->|"fire-and-forget commentary + summaries"| LLM
+  Server <-->|"moderation + SQL-grounded /ask"| LLM
 ```
 
-## Quick Start (Local)
+`server/src/app.ts` also serves `web/dist` statically (with SPA fallback for non-`/api`, non-`/ws` routes) when built, so production runs from a single origin.
 
-### 1. Configure Environment & Start Infra
+## Core Features
+
+- **Live T20 simulator:** Continuous `demo` match loop with legal-ball over math (`wide`/`noball` add runs without incrementing legal balls) and monotonic `seq` across cycles.
+- **Gapless WS catch-up replay:** Clients reconnect to `/ws?matchId=demo&since=<lastSeq>` with jittered exponential backoff and receive missed DB rows plus overlapping live balls with zero gaps or duplicates.
+- **Predictions & live leaderboard:** Over-start locking via PostgreSQL `FOR UPDATE` transactions, `UNIQUE(match_id, user_id, innings, over)`, idempotent scoring (`10` exact / `3` adjacent / `0` opposite), and live WS leaderboard pushes.
+- **Moderated fan chat:** Sliding-window rate limit (`5 msgs / 10s` → `429` with `Retry-After`) enforced before LLM moderation (`422` on abuse/hate/harassment/threats, never saved or broadcast).
+- **SQL-grounded AI `/ask`:** Computes batting, bowling (`wickets`, `runsConceded`, `overs`, `economy`), extras, fall of wickets, and over totals from PostgreSQL; rejects JSON/HTML/SQL/code inputs (`400`, max `240` chars) and refuses out-of-scope stats.
+- **Stadium Broadcast UI:** Viewport-locked desktop split pane (`100dvh` with dark emerald hero scoreband, light high-contrast panes, sticky over-headers, and single-cycle KPIs) plus a fixed 5-tab mobile bottom nav (`< 1024px`).
+- **Bonus features:** PWA offline scorecard (`manifest.webmanifest`, `sw.js`, `localStorage` cache), opt-in browser wicket notifications (live balls only), and Web Speech API voice input on Ask AI.
+
+## Quick Start
+
+### Local Development (Docker)
 
 ```bash
-cp .env.example .env
-# Set a strong random JWT_SECRET in .env (and optionally LLM_API_KEY for live Gemini/OpenAI calls)
-docker compose up -d
+cp .env.example .env            # set JWT_SECRET; optionally set LLM_API_KEY
+docker compose up -d            # Postgres 16 + Redis 7 (auto-runs 001_init.sql)
 npm install
+npm run dev:server              # API + WS hub + simulator on http://localhost:4000
+npm run dev:web                 # Vite dev server on http://localhost:5173
 ```
 
-> **Port conflicts?** If native PostgreSQL or Redis already occupies `5432` or `6379`, set unused ports in `.env` (for example `POSTGRES_PORT=5434`, `REDIS_PORT=6380`, and update `DATABASE_URL` / `REDIS_URL` to match), then run `docker compose up -d --force-recreate postgres redis`.
+If `5432` or `6379` are already taken locally, change `POSTGRES_PORT` / `REDIS_PORT` (and matching URLs) in `.env` and run `docker compose up -d --force-recreate postgres redis`.
 
-> **LLM fallback mode:** If `LLM_API_KEY` is unset or left as the placeholder `your-llm-api-key`, the server runs cleanly with deterministic local moderation, single-ball commentary, stats-only innings summaries, and grounded `/ask` answers with explicit refusals on unknown topics.
-
-### 2. Development Mode (Hot Reload)
+### Single-Origin Production
 
 ```bash
-# Terminal 1 — API + WS hub + live demo simulator (http://localhost:4000)
-npm run dev:server
-
-# Terminal 2 — Vite dev server with /api and /ws proxy (http://localhost:5173)
-npm run dev:web
+npm run build                   # builds web/dist and server/dist
+npm start                       # serves API, WS, and web/dist on http://localhost:4000
 ```
 
-### 3. Production Build & Single-Origin Start
+### 2-Node Redis Pub/Sub Scaling
 
 ```bash
-npm run build   # builds web/dist and server/dist
-npm start       # serves API, WS, and built web/dist on http://localhost:4000
-```
-
-## Running 2 Instances with Redis Pub/Sub (G1)
-
-When `REDIS_URL` is configured, `wsHub.ts` connects dedicated `pub` and `sub` `ioredis` clients on channel `krikbuzz:match:events` and appends a unique suffix to each hub's `originId` (so two processes can even share the same `.env` `INSTANCE_ID` without dropping each other's messages).
-
-```bash
-# Terminal 1 — Primary node running the demo simulator
+# Terminal 1 — primary node with simulator enabled
 PORT=4000 SIMULATOR_ENABLED=true npm start
 
-# Terminal 2 — Secondary stateless WS/API node (no duplicate simulator ticks)
+# Terminal 2 — stateless WS/API node receiving events via Redis Pub/Sub
 PORT=4001 SIMULATOR_ENABLED=false npm start
 ```
 
-PowerShell:
-```powershell
-# Terminal 1
-$env:PORT="4000"; $env:SIMULATOR_ENABLED="true"; npm start
+### Cloud Deploy (Render + Neon)
 
-# Terminal 2
-$env:PORT="4001"; $env:SIMULATOR_ENABLED="false"; npm start
-```
+- **`DATABASE_URL`:** Remote Neon/Postgres URL — `server/src/db.ts` auto-enables `ssl: { rejectUnauthorized: false }` (unless `sslmode=disable`) and runs `db/migrations/001_init.sql` idempotently on startup before seeding admin.
+- **`REDIS_URL`:** Optional — if unset or unreachable at startup, the server disconnects Redis clients cleanly and falls back to the in-memory limiter and single-node WS fan-out.
+- **`JWT_SECRET` & `ADMIN_*`:** Required long random `JWT_SECRET` plus `ADMIN_EMAIL` / `ADMIN_PASSWORD` for the RBAC-protected `/simulate` endpoint.
+- **`LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL`:** Optional (defaults to `gemini` / `gemini-3.5-flash-lite`); without a key the server uses deterministic local fallbacks for commentary, moderation, summaries, and `/ask`.
 
-Connect a client to `ws://localhost:4001/ws?matchId=demo` and it will receive live `ball`, `commentary`, `chat`, `leaderboard`, and `innings_summary` events emitted on port `4000` via Redis Pub/Sub (verified at `21ms` cross-node latency locally).
-
-## REST API & WebSocket Contract
-
-| Endpoint / Channel | Auth | Request / Query | Response / Status Codes |
-| :--- | :--- | :--- | :--- |
-| `GET /api/health` | Public | — | `200 { "status": "ok" }` |
-| `POST /api/auth/signup` | Public | `{ email, password, name }` | `201 { token, user }` (always `role: "fan"`), `400`, `409` |
-| `POST /api/auth/login` | Public | `{ email, password }` | `200 { token, user }`, `400`, `401` |
-| `GET /api/matches` | Public / Bearer | — | `200 { matches }` (always includes `"demo"` + live `scorecard`) |
-| `GET /api/matches/:id/balls?since=<seq>` | Public / Bearer | `since` non-negative int (default `0`) | `200 { balls }` strictly ordered by `seq > since`, `400`, `404` |
-| `POST /api/matches/:id/simulate` | Bearer (`admin`) | Optional `{ runsBatter, runsExtras, extraType, isWicket, wicketType }` | `200 { status, matchId, seq, emittedAt, ball, scorecard, inningsEnded, cycleReset }`, `400`, `401`, `403`, `404` |
-| `POST /api/matches/:id/predictions` | Bearer (`fan`/`admin`) | `{ innings: 1\|2, over, bucket: "0-5"\|"6-10"\|"11+" }` | `201 { prediction }`, `400`, `401`, `404`, `409` (duplicate or over started/completed) |
-| `GET /api/matches/:id/leaderboard` | Public / Bearer | — | `200 { leaderboard }`, `404` |
-| `GET /api/matches/:id/chat` | Public / Bearer | — | `200 { messages }` (latest 50 chronologically), `404` |
-| `POST /api/matches/:id/chat` | Bearer (`fan`/`admin`) | `{ text }` (trimmed `1–500` chars) | `201 { message }`, `400`, `401`, `404`, `422` (moderation), `429` (>5 msgs/10s with `Retry-After`) |
-| `POST /api/matches/:id/ask` | Public / Bearer | `{ question }` (trimmed `1–500` chars) | `200 { answer }`, `400`, `404` |
-| `GET /api/matches/:id/summaries` | Public / Bearer | — | `200 { summaries }`, `404` |
-| `WS /ws?matchId=<id>&since=<seq>` | Public | `matchId` (default `"demo"`), `since` (default `0`) | Close `1008` on invalid `since` / unknown match; streams replayed then live events |
-
-### WebSocket Event Envelopes
-
-- `ball`: `{ "type": "ball", "seq": 33, "matchId": "demo", "emittedAt": 1766762100123, "ball": { ... }, "scorecard": { "runs": 42, "wickets": 1, "overs": "5.2", "runRate": 7.88, ... } }` (historical DB replay frames include `"replayed": true` and preserve original ISO `ball.emittedAt` without top-level numeric `emittedAt`).
-- `commentary`: `{ "type": "commentary", "seq": 33, "matchId": "demo", "text": "..." }`
-- `chat`: `{ "type": "chat", "matchId": "demo", "message": { "id": 101, "userId": "...", "user": "Aarav", "text": "...", "createdAt": "..." } }`
-- `leaderboard`: `{ "type": "leaderboard", "matchId": "demo", "leaderboard": [{ "rank": 1, "userId": "...", "name": "Aarav", "points": 23, "scoredPredictions": 3, "exactHits": 2 }] }`
-- `innings_summary`: `{ "type": "innings_summary", "matchId": "demo", "innings": 1, "highlights": ["...", "...", "..."] }`
-
-## Verification & Tests
+## Verified Checks
 
 ```bash
-# Typecheck, build both workspaces, and run unit + route integration tests
-npm run typecheck
-npm run build
-npm --workspace server test
-
-# End-to-end REST contract, RBAC, predictions, chat 422/429, and /ask checks (server must be running)
+npm run typecheck                                   # server + web tsc --noEmit
+npm run build                                       # web/dist + server/dist
+npm --workspace server test                         # unit + route integration suite
 BASE_URL=http://localhost:4000 node scripts/verify_contract.mjs
-
-# 50-client <1s WS fan-out & reconnect replay test (server must be running)
 WS_URL=ws://localhost:4000/ws?matchId=demo node scripts/ws_load_test.mjs
 ```
 
-PowerShell equivalents for the live scripts:
-```powershell
-$env:BASE_URL="http://localhost:4000"; node scripts/verify_contract.mjs
-$env:WS_URL="ws://localhost:4000/ws?matchId=demo"; node scripts/ws_load_test.mjs
-```
+- `npm --workspace server test`: **16/16 test files, 70/70 tests passed**
+- `scripts/verify_contract.mjs`: **passed** (health, auth/RBAC, replay, predictions `409`, chat `422`/`429`, `/ask`)
+- `scripts/ws_load_test.mjs`: **`50 clients, 0 gaps, 0 duplicates, 35ms p99`**
+- 2-node Redis Pub/Sub (`PORT=4000` → `PORT=4001`): **`21ms` cross-node delivery latency**
 
-Latest verified results:
-- `npm --workspace server test`: **15/15 test files, 65/65 tests passed**
-- `scripts/verify_contract.mjs`: **ALL CONTRACT CHECKS PASSED**
-- `scripts/ws_load_test.mjs`: **`clients=50, duplicates=0, gaps=0, p99=35ms`**
+## Engineering Notes
 
-## Walkthrough Architecture Notes
+### Gapless Reconnect Replay
 
-### 1. How Gapless Reconnect Replay Works
-- On every connection to `/ws?matchId=X&since=N`, `server/src/ws/wsHub.ts` registers the socket in its room with `phase: "catching_up"` and an empty per-socket `buffer` **synchronously before** running any async DB query.
-- While PostgreSQL executes `WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`, any live ball emitted by `simulatorService` (or relayed via Redis Pub/Sub) is appended to `conn.buffer`.
-- `runCatchup` flushes the DB rows in ascending `seq` order while advancing `conn.lastSentSeq`, then drains `conn.buffer` skipping any `frame.seq <= conn.lastSentSeq` (deduplicating overlap) and sets `conn.phase = "live"` synchronously with **no `await` in between** so live broadcasts cannot interleave.
-- Each live frame is pre-serialized once per broadcast (`perMessageDeflate: false`), and the React client (`web/src/hooks/useMatchStream.ts`) persists `lastSeq` in `localStorage` and reconnects with jittered exponential backoff.
+When a socket connects to `/ws?matchId=X&since=N`, `server/src/ws/wsHub.ts` registers it in the room with `phase: "catching_up"` and an empty per-socket `buffer` synchronously *before* querying PostgreSQL for `seq > N`. Any live balls emitted (or relayed via Redis Pub/Sub) while the DB query runs are appended to that buffer rather than dropped. `runCatchup` then flushes the DB rows in ascending `seq` order, drains buffered frames with `seq > lastSentSeq` to deduplicate overlap, and flips `phase = "live"` with no `await` in between so broadcasts cannot interleave.
 
-### 2. How AI Hallucinations Are Prevented
-- All match statistics are calculated deterministically in code (`server/src/services/matchStatsService.ts`) from stored PostgreSQL balls scoped to the active cycle (`seq > cycleStartSeq`): legal-ball-only overs, batter balls faced (excluding wides, including no-balls), bowler runs/economy (excluding byes/legbyes and run-outs), fall of wickets, extras, and over-by-over totals.
-- `POST /api/matches/:id/ask` pre-refuses external topics (ball speed, pitch report, weather, career records, umpires, win probability, etc.) before calling the LLM, passes **only** the verified `<match_data>` JSON snapshot with strict refusal instructions, and falls back deterministically to `answerFromSnapshot`.
-- Async 1-line commentary (`server/src/services/commentaryService.ts`) runs fire-and-forget **after** `wsHub.broadcastBall` fires so LLM latency never blocks the `<1s` live ball SLA, and receives only that single ball's structured JSON.
+### Anti-Hallucination `/ask` & Non-Blocking Commentary
 
-### 3. What Breaks First at 100,000 Concurrent Fans (and Mitigations)
-- **Already in place**: Stateless multi-instance WS fan-out via Redis Pub/Sub (`krikbuzz:match:events`) with unique per-node `originId` and `SIMULATOR_ENABLED=false` worker nodes, single-pass pre-serialization with `perMessageDeflate: false`, and jittered exponential client reconnect backoff.
-- **Next bottlenecks at 100k concurrent fans**:
-  1. **Single-node OS file descriptors, heap, and broadcast loop CPU** → run 10–20 stateless WS nodes behind an L4/L7 load balancer (2k–10k sockets per node).
-  2. **PostgreSQL connection pool saturation on reconnect storms** (`runCatchup` currently queries Postgres per socket) → add a Redis ring buffer / stream (`ZRANGE` / `XREAD`) for the most recent `N` balls and route deeper `since` replays to Postgres read replicas.
-  3. **Global Pub/Sub broadcast amplification** → shard Redis Pub/Sub channels per `matchId` (`krikbuzz:match:<id>`) so nodes only subscribe to matches with active local viewers.
+All stats passed to `POST /api/matches/:id/ask` are computed deterministically in `server/src/services/matchStatsService.ts` from PostgreSQL rows scoped to the active cycle (`seq > cycleStartSeq`) — covering legal-ball overs, wides vs. no-balls, bowler `runsConceded`, extras, and fall of wickets. Out-of-scope questions (ball speed, pitch report, weather, career stats, win probability) are refused before calling the LLM, and the prompt restricts answers strictly to the `<match_data>` JSON snapshot with deterministic fallback via `answerFromSnapshot`. Async 1-line commentary (`commentaryService.ts`) and innings summaries (`inningsSummaryService.ts`) run fire-and-forget *after* `wsHub.broadcastBall`, so LLM latency never delays the live ball feed.
+
+### Scaling to 100k Concurrent Fans
+
+Single-node broadcast loops, heap, and OS file descriptors saturate first, so the immediate path is running 10–20 stateless WS nodes (`SIMULATOR_ENABLED=false`) behind an L4/L7 load balancer using Redis Pub/Sub (each hub already appends a unique `originId` and pre-serializes frames once with `perMessageDeflate: false`). During reconnect storms, per-socket `runCatchup` queries would next saturate the PostgreSQL pool — fix that with a Redis ring buffer / stream (`ZRANGE` / `XREAD`) for recent deliveries and read replicas for deep `since` replays. Finally, shard Redis Pub/Sub channels per `matchId` (`krikbuzz:match:<id>`) instead of broadcasting all matches on one global channel so nodes only receive traffic for active local viewers.
