@@ -1,9 +1,40 @@
+# Dependencies
 node_modules/
+
+# Build outputs & caches
 dist/
 build/
 .next/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Local environment & secrets (keep .env.example tracked)
 .env
-.env.local
+.env.*
+!.env.example
+
+# Logs, dumps & temporary files
 *.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lighthouse*.json
+*.tmp
+*.zip
+
+# Internal agent, design & IDE setup
+.agents/
+AGENTS.md
+GEMINI.md
+WORKFLOW.md
+design.md
+.vscode/
+.idea/
+
+# OS metadata
 .DS_Store
 Thumbs.db
+desktop.ini
+*.swp
+*.swo
