@@ -141,7 +141,7 @@ export function createLlmService(config: LlmServiceConfig = {}) {
       ? rawKey
       : undefined;
   const model =
-    config.model?.trim() || (provider === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash");
+    config.model?.trim() || (provider === "openai" ? "gpt-4o-mini" : "gemini-3.5-flash-lite");
   const defaultTimeoutMs = config.defaultTimeoutMs ?? 5000;
   const fetchImpl = config.fetchImpl ?? fetch;
 
@@ -271,8 +271,12 @@ export function createLlmService(config: LlmServiceConfig = {}) {
         reason: parsed.data.allowed ? "" : parsed.data.reason || "Flagged by moderation",
         source: "llm",
       };
-    } catch {
+    } catch (err) {
       // Fall back to deterministic local check so moderation never crashes or silently fails open on obvious abuse.
+      console.warn(
+        `[krikbuzz-llm] moderation call failed (${provider}/${model}); using local fallback:`,
+        err instanceof Error ? err.message : err,
+      );
       return localResult;
     }
   }

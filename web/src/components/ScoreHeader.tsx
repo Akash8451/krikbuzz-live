@@ -5,27 +5,25 @@ import type {
   MatchSummary,
   Scorecard,
 } from "../types";
+import { BellIcon, CricketBallIcon, RadioPulseIcon, UserIcon } from "./Icons";
 
-export interface ScoreHeaderProps {
-  match: MatchSummary | null;
-  scorecard: Scorecard;
-  recentBalls: BallRecord[];
+export interface TopHeaderProps {
   status: ConnectionStatus;
   retryInSec: number | null;
-  cachedAt: string | null;
   user: AuthUser | null;
   wicketAlertsEnabled: boolean;
   notificationsSupported: boolean;
   notificationDenied: boolean;
-  announcement: string;
   onToggleWicketAlerts: () => void;
   onOpenAuth: () => void;
 }
 
 export function formatBallBadge(ball: BallRecord): { label: string; tone: string } {
   if (ball.isWicket) return { label: "W", tone: "wicket" };
-  if (ball.extraType === "wide") return { label: ball.runsExtras > 1 ? `${ball.runsExtras}wd` : "wd", tone: "extra" };
-  if (ball.extraType === "noball") return { label: ball.runsBatter > 0 ? `nb+${ball.runsBatter}` : "nb", tone: "extra" };
+  if (ball.extraType === "wide")
+    return { label: ball.runsExtras > 1 ? `${ball.runsExtras}wd` : "WD", tone: "extra" };
+  if (ball.extraType === "noball")
+    return { label: ball.runsBatter > 0 ? `NB+${ball.runsBatter}` : "NB", tone: "extra" };
   if (ball.extraType === "bye") return { label: `${ball.runsExtras}b`, tone: "extra" };
   if (ball.extraType === "legbye") return { label: `${ball.runsExtras}lb`, tone: "extra" };
   if (ball.runsBatter === 6) return { label: "6", tone: "six" };
@@ -34,20 +32,107 @@ export function formatBallBadge(ball: BallRecord): { label: string; tone: string
 }
 
 export function ScoreHeader({
-  match,
-  scorecard,
-  recentBalls,
   status,
   retryInSec,
-  cachedAt,
   user,
   wicketAlertsEnabled,
   notificationsSupported,
   notificationDenied,
-  announcement,
   onToggleWicketAlerts,
   onOpenAuth,
-}: ScoreHeaderProps) {
+}: TopHeaderProps) {
+  const statusMeta = (() => {
+    if (status === "live") return { label: "LIVE", cls: "status-live" };
+    if (status === "offline") return { label: "OFFLINE (CACHED)", cls: "status-offline" };
+    if (status === "reconnecting") {
+      return {
+        label:
+          retryInSec !== null && retryInSec > 0
+            ? `RECONNECTING (${retryInSec}s)`
+            : "RECONNECTING",
+        cls: "status-reconnecting",
+      };
+    }
+    return { label: "CONNECTING", cls: "status-reconnecting" };
+  })();
+
+  const alertLabel = !notificationsSupported
+    ? "Alerts N/A"
+    : notificationDenied
+      ? "Alerts blocked"
+      : wicketAlertsEnabled
+        ? "Alerts on"
+        : "Alerts";
+
+  return (
+    <header className="utility-bar">
+      <a href="#main-content" className="skip-link visually-hidden">
+        Skip to match centre
+      </a>
+
+      <div className="utility-bar-inner">
+        <div className="brand-group">
+          <CricketBallIcon size={24} />
+          <span className="brand-name">Krikbuzz Live</span>
+          <span className={`live-pill ${statusMeta.cls}`} role="status" aria-live="polite">
+            <RadioPulseIcon size={13} className={status === "live" ? "pulse-icon" : undefined} />
+            <span>{statusMeta.label}</span>
+          </span>
+        </div>
+
+        <div className="utility-actions">
+          <button
+            type="button"
+            className={`util-btn ${wicketAlertsEnabled ? "is-alert-on" : ""}`}
+            onClick={onToggleWicketAlerts}
+            disabled={!notificationsSupported || notificationDenied}
+            aria-pressed={wicketAlertsEnabled}
+            aria-label={alertLabel}
+            title={alertLabel}
+          >
+            <BellIcon size={16} />
+            <span className="hide-xs">{alertLabel}</span>
+          </button>
+
+          <button type="button" className="util-btn user-chip-btn" onClick={onOpenAuth}>
+            {user ? (
+              <>
+                <span className="user-avatar" aria-hidden="true">
+                  {user.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="user-chip-name">{user.name}</span>
+                {user.role === "admin" && <span className="admin-badge">Admin</span>}
+              </>
+            ) : (
+              <>
+                <UserIcon size={16} />
+                <span>Sign in</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export interface MatchSummaryBandProps {
+  match: MatchSummary | null;
+  scorecard: Scorecard;
+  recentBalls: BallRecord[];
+  status: ConnectionStatus;
+  cachedAt: string | null;
+  announcement: string;
+}
+
+export function MatchSummaryBand({
+  match,
+  scorecard,
+  recentBalls,
+  status,
+  cachedAt,
+  announcement,
+}: MatchSummaryBandProps) {
   const battingTeam = match
     ? match.currentInnings === 1
       ? match.teamA
@@ -59,109 +144,80 @@ export function ScoreHeader({
       : match.teamA
     : "AUS";
 
-  const statusMeta = (() => {
-    if (status === "live") return { label: "Live", cls: "badge-live" };
-    if (status === "offline") return { label: "Offline (Cached)", cls: "badge-offline" };
-    if (status === "reconnecting") {
-      return {
-        label: retryInSec !== null && retryInSec > 0 ? `Reconnecting (${retryInSec}s)…` : "Reconnecting…",
-        cls: "badge-reconnecting",
-      };
-    }
-    return { label: "Connecting…", cls: "badge-reconnecting" };
-  })();
-
-  const alertLabel = !notificationsSupported
-    ? "Alerts unsupported"
-    : notificationDenied
-      ? "Alerts blocked"
-      : wicketAlertsEnabled
-        ? "Wicket Alerts On"
-        : "Wicket Alerts";
+  const latestBall = recentBalls.length
+    ? recentBalls.reduce<BallRecord>((best, b) => (b.seq > best.seq ? b : best), recentBalls[0])
+    : null;
 
   return (
-    <header className="score-header">
-      <a href="#main-content" className="skip-link visually-hidden">
-        Skip to match centre
-      </a>
+    <section className="hero-scoreband" aria-label="Live broadcast scoreboard">
+      {/* Subtle diagonal stadium pitch-stripe accent */}
+      <svg
+        className="hero-stripes"
+        aria-hidden="true"
+        viewBox="0 0 1200 120"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <pattern id="pitchStripes" width="44" height="44" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+            <rect width="20" height="44" fill="rgba(167, 243, 208, 0.045)" />
+          </pattern>
+        </defs>
+        <rect width="1200" height="120" fill="url(#pitchStripes)" />
+      </svg>
 
-      <div className="header-inner">
-        <div className="header-top-row">
-          <div className="brand-group">
-            <img src="/icon.svg" alt="" width="28" height="28" className="brand-icon" />
-            <div>
-              <h1 className="brand-title">Krikbuzz Live</h1>
-              <p className="match-subtitle">{match?.title ?? "India vs Australia — Demo T20 Live"}</p>
-            </div>
-          </div>
-
-          <div className="header-actions">
-            <span className={`conn-badge ${statusMeta.cls}`} role="status" aria-live="polite">
-              <span className="conn-dot" aria-hidden="true" />
-              {statusMeta.label}
+      <div className="hero-inner">
+        <div className="hero-left">
+          <p className="hero-breadcrumb">
+            <span>{match?.title ?? "India vs Australia · Demo T20"}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Inn {match?.currentInnings ?? 1} ({battingTeam} vs {bowlingTeam})
             </span>
-
-            <button
-              type="button"
-              className={`ghost-btn ${wicketAlertsEnabled ? "is-active" : ""}`}
-              onClick={onToggleWicketAlerts}
-              disabled={!notificationsSupported || notificationDenied}
-              aria-pressed={wicketAlertsEnabled}
-              title={alertLabel}
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-              </svg>
-              <span className="btn-text-desktop">{alertLabel}</span>
-            </button>
-
-            <button type="button" className="auth-btn" onClick={onOpenAuth}>
-              {user ? (
-                <>
-                  <span>{user.name}</span>
-                  {user.role === "admin" && <span className="role-pill">Admin</span>}
-                </>
-              ) : (
-                "Sign in"
-              )}
-            </button>
+          </p>
+          <div className="hero-score-line">
+            <h1 className="hero-score">
+              {battingTeam} {scorecard.runs}/{scorecard.wickets}
+            </h1>
+            <span className="hero-overs">({scorecard.overs} ov)</span>
+            <span className="hero-rr-pill">RR {scorecard.runRate.toFixed(2)}</span>
+            {match?.target !== null && match?.target !== undefined && (
+              <span className="hero-target-pill">Target {match.target}</span>
+            )}
           </div>
         </div>
 
-        <div className="scoreboard-row">
-          <div className="score-main">
-            <div className="teams-line">
-              <span className="team-active">{battingTeam}</span>
-              <span className="vs-sep">vs</span>
-              <span className="team-other">{bowlingTeam}</span>
-              <span className="innings-pill">Inn {match?.currentInnings ?? 1}</span>
-              {match?.target !== null && match?.target !== undefined && (
-                <span className="target-pill">Target {match.target}</span>
-              )}
-            </div>
+        <div className="hero-center" aria-label="Current crease matchup">
+          {latestBall ? (
+            <>
+              <div className="matchup-item">
+                <span className="matchup-label">Batting</span>
+                <span className="matchup-value">
+                  {latestBall.batter}*
+                  {latestBall.nonStriker ? ` & ${latestBall.nonStriker}` : ""}
+                </span>
+              </div>
+              <div className="matchup-item">
+                <span className="matchup-label">Bowling</span>
+                <span className="matchup-value">{latestBall.bowler}</span>
+              </div>
+            </>
+          ) : (
+            <span className="hero-muted">Awaiting opening delivery</span>
+          )}
+        </div>
 
-            <div className="score-figures">
-              <span className="score-total">
-                {scorecard.runs}/{scorecard.wickets}
-              </span>
-              <span className="score-overs">({scorecard.overs} ov)</span>
-              <span className="score-rr">
-                RR <strong>{scorecard.runRate.toFixed(2)}</strong>
-              </span>
-            </div>
-          </div>
-
-          <div className="recent-ribbon" aria-label="Recent deliveries">
+        <div className="hero-right" aria-label="Recent deliveries">
+          <span className="hero-recent-label">Recent</span>
+          <div className="hero-recent-ribbon">
             {recentBalls.length === 0 ? (
-              <span className="ribbon-empty">Waiting for first ball…</span>
+              <span className="hero-muted">–</span>
             ) : (
               recentBalls.slice(-8).map((ball) => {
                 const badge = formatBallBadge(ball);
                 return (
                   <span
                     key={ball.seq}
-                    className={`ball-chip ball-chip-${badge.tone}`}
+                    className={`ball-circle ball-badge-${badge.tone}`}
                     title={`Over ${ball.overNumber}.${ball.ballInOver}: ${badge.label}`}
                   >
                     {badge.label}
@@ -171,18 +227,18 @@ export function ScoreHeader({
             )}
           </div>
         </div>
-
-        {status === "offline" && cachedAt && (
-          <p className="offline-note">
-            Showing last cached scorecard from {new Date(cachedAt).toLocaleTimeString()}.
-          </p>
-        )}
-
-        {/* Centralized polite live region for screen reader score and commentary announcements */}
-        <p className="visually-hidden" aria-live="polite" aria-atomic="true">
-          {announcement}
-        </p>
       </div>
-    </header>
+
+      {status === "offline" && cachedAt && (
+        <div className="hero-offline-strip" role="status">
+          Offline — showing cached scorecard from {new Date(cachedAt).toLocaleTimeString()}.
+        </div>
+      )}
+
+      {/* Centralized polite live region for screen reader score and commentary announcements */}
+      <p className="visually-hidden" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </p>
+    </section>
   );
 }

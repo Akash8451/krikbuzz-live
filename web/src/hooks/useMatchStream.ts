@@ -100,7 +100,13 @@ export function useMatchStream(options: UseMatchStreamOptions) {
       )}&since=${sinceRef.current}`;
 
       setStatus((prev) => (prev === "reconnecting" ? "reconnecting" : "connecting"));
-      const socket = new WebSocket(wsUrl);
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(wsUrl);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       ws = socket;
 
       socket.addEventListener("open", () => {
@@ -164,7 +170,11 @@ export function useMatchStream(options: UseMatchStreamOptions) {
 
       socket.addEventListener("error", () => {
         if (disposed || ws !== socket) return;
-        socket.close();
+        try {
+          socket.close();
+        } catch {
+          // Socket already closed; close handler or reconnect will recover.
+        }
       });
     };
 

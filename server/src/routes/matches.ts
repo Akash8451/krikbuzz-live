@@ -252,8 +252,9 @@ export function createMatchesRouter({
       res.status(200).json({ answer });
     } catch (err) {
       if (err instanceof ZodError) {
+        const message = err.issues[0]?.message ?? "Please ask a plain-text question about the match.";
         res.status(400).json({
-          error: "Validation failed",
+          error: message,
           code: "VALIDATION_ERROR",
           details: formatZodIssues(err),
         });

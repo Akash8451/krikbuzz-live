@@ -31,7 +31,11 @@ export function AuthDialog({
     if (!dialog) return;
     if (open && !dialog.open) {
       setError(null);
-      dialog.showModal();
+      try {
+        dialog.showModal();
+      } catch {
+        setError("Unable to open account dialog. Please try again.");
+      }
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -136,7 +140,7 @@ export function AuthDialog({
             </p>
             <button
               type="button"
-              className="danger-btn"
+              className="btn btn-danger"
               onClick={() => {
                 onLogout();
                 onClose();
@@ -178,6 +182,7 @@ export function AuthDialog({
                   <label htmlFor="auth-name">Name</label>
                   <input
                     id="auth-name"
+                    className="input"
                     type="text"
                     required
                     minLength={1}
@@ -194,6 +199,7 @@ export function AuthDialog({
                 <label htmlFor="auth-email">Email</label>
                 <input
                   id="auth-email"
+                  className="input"
                   type="email"
                   required
                   autoFocus
@@ -215,6 +221,7 @@ export function AuthDialog({
                 )}
                 <input
                   id="auth-password"
+                  className="input"
                   type="password"
                   required
                   minLength={mode === "signup" ? 8 : 1}
@@ -227,12 +234,12 @@ export function AuthDialog({
               </div>
 
               {error && (
-                <p id="auth-error" role="alert" className="alert-box alert-error">
+                <p id="auth-error" role="alert" className="inline-alert alert-error">
                   {error}
                 </p>
               )}
 
-              <button type="submit" className="primary-btn" disabled={submitting}>
+              <button type="submit" className="btn btn-primary" disabled={submitting}>
                 {submitting
                   ? mode === "signup"
                     ? "Creating account…"

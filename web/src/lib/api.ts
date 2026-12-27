@@ -34,11 +34,20 @@ async function request<T>(
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
-  const res = await fetch(path, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      "NETWORK_ERROR",
+      "Unable to reach the server. Check your connection and try again.",
+    );
+  }
 
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
@@ -49,10 +58,14 @@ async function request<T>(
         : retryHeader
           ? Number(retryHeader) * 1000
           : undefined;
+    const fallbackMessage =
+      res.status === 502 || res.status === 503 || res.status === 504
+        ? "Server is temporarily unavailable. Please try again shortly."
+        : `Request failed (${res.status})`;
     throw new ApiError(
       res.status,
       typeof data?.code === "string" ? data.code : `HTTP_${res.status}`,
-      typeof data?.error === "string" ? data.error : `Request failed (${res.status})`,
+      typeof data?.error === "string" ? data.error : fallbackMessage,
       {
         category: typeof data?.category === "string" ? data.category : undefined,
         reason: typeof data?.reason === "string" ? data.reason : undefined,

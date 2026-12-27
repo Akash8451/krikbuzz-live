@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../lib/api";
 import type { AuthSession, ChatMessage } from "../types";
+import { ChatIcon, SendIcon } from "./Icons";
 
 export interface ChatPanelProps {
   matchId: string;
@@ -49,7 +50,7 @@ export function ChatPanel({ matchId, messages, session, onRequestAuth }: ChatPan
         if (err.status === 422) {
           setNotice({
             tone: "error",
-            text: `Blocked by moderation: ${err.details?.reason || err.message}. Please keep chat respectful.`,
+            text: `Blocked by moderation: ${err.details?.reason || err.message}.`,
           });
           return;
         }
@@ -58,7 +59,7 @@ export function ChatPanel({ matchId, messages, session, onRequestAuth }: ChatPan
           setCooldownSec(secs);
           setNotice({
             tone: "warn",
-            text: `Slow down! Max 5 messages every 10s. Try again in ${secs}s.`,
+            text: `Rate limit reached (5 msgs / 10s). Try again in ${secs}s.`,
           });
           return;
         }
@@ -72,25 +73,29 @@ export function ChatPanel({ matchId, messages, session, onRequestAuth }: ChatPan
   };
 
   return (
-    <div className="panel-body">
-      <section className="card chat-card" aria-label="Moderated fan chat">
-        <div className="card-head-inline">
-          <h2 className="section-heading">Fan Chat</h2>
-          <span className="muted-count">5 msgs / 10s · AI moderated</span>
-        </div>
+    <div className="stream-pane">
+      <div className="stream-pane-head">
+        <h2 className="pane-heading">Live fan chat</h2>
+        <span className="meta-text">5 / 10s · AI moderated</span>
+      </div>
 
-        <div className="chat-stream" role="log" aria-live="polite" aria-relevant="additions">
-          {messages.length === 0 ? (
-            <div className="state-box">No messages yet. Kick off the match conversation!</div>
-          ) : (
-            messages.map((msg) => (
+      <div className="stream-scroll" role="log" aria-live="polite" aria-relevant="additions">
+        {messages.length === 0 ? (
+          <div className="empty-state empty-compact">
+            <ChatIcon size={24} className="empty-icon" />
+            <p className="empty-title">No messages yet</p>
+            <p className="empty-sub">Cheer on your side and start the conversation.</p>
+          </div>
+        ) : (
+          <div className="chat-list">
+            {messages.map((msg) => (
               <div
                 key={msg.id}
                 className={`chat-bubble ${msg.userId && msg.userId === session?.user.id ? "is-mine" : ""}`}
               >
                 <div className="chat-meta">
                   <strong>{msg.user}</strong>
-                  <time dateTime={msg.createdAt}>
+                  <time className="mono" dateTime={msg.createdAt}>
                     {new Date(msg.createdAt).toLocaleTimeString([], {
                       hour: "2-digit",
                       minute: "2-digit",
@@ -99,40 +104,47 @@ export function ChatPanel({ matchId, messages, session, onRequestAuth }: ChatPan
                 </div>
                 <p>{msg.text}</p>
               </div>
-            ))
-          )}
-          <div ref={listEndRef} />
-        </div>
+            ))}
+            <div ref={listEndRef} />
+          </div>
+        )}
+      </div>
 
+      <div className="pinned-composer">
         {notice && (
-          <p role="alert" className={`alert-box ${notice.tone === "warn" ? "alert-warn" : "alert-error"}`}>
+          <p
+            role="alert"
+            className={`inline-alert ${notice.tone === "warn" ? "alert-warn" : "alert-error"}`}
+          >
             {notice.text}
           </p>
         )}
 
-        <form className="composer-form" onSubmit={handleSubmit}>
+        <form className="composer-row" onSubmit={handleSubmit}>
           <label htmlFor="chat-input" className="visually-hidden">
             Send a chat message
           </label>
           <input
             id="chat-input"
             type="text"
+            className="input input-h40"
             maxLength={500}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={session ? "Cheer on your team…" : "Sign in to join the chat…"}
+            placeholder={session ? "Write a message…" : "Sign in to chat…"}
             disabled={sending || cooldownSec > 0}
           />
           <button
             type="submit"
-            className="primary-btn compact-btn"
+            className="btn btn-primary composer-send-btn"
+            aria-label={cooldownSec > 0 ? `Cooldown ${cooldownSec} seconds` : session ? "Send message" : "Sign in"}
             disabled={sending || cooldownSec > 0 || (Boolean(session) && !text.trim())}
           >
-            {cooldownSec > 0 ? `${cooldownSec}s` : session ? "Send" : "Sign in"}
+            {cooldownSec > 0 ? <span className="mono">{cooldownSec}s</span> : <SendIcon size={17} />}
           </button>
         </form>
-        <p className="char-counter">{text.length}/500</p>
-      </section>
+        <p className="char-counter mono">{text.length}/500</p>
+      </div>
     </div>
   );
 }

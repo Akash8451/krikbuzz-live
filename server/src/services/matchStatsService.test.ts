@@ -3,8 +3,10 @@ import { createLlmService } from "./llmService.js";
 import type { MatchRecord } from "./matchService.js";
 import {
   answerFromSnapshot,
+  askQuestionSchema,
   computeMatchSnapshot,
   createAskMatchService,
+  INVALID_QUESTION_ERROR,
   REFUSAL_ANSWER,
 } from "./matchStatsService.js";
 import type { BallRecord } from "./scorecardService.js";
@@ -104,6 +106,7 @@ describe("matchStatsService", () => {
       overs: "1.0",
       legalBalls: 6,
       runs: 18,
+      runsConceded: 18,
       wickets: 1,
       economy: 18,
     });
@@ -124,10 +127,16 @@ describe("matchStatsService", () => {
     expect(answerFromSnapshot("Who is the top scorer so far?", snap)).toContain("10 runs");
     expect(answerFromSnapshot("Who has the most wickets?", snap)).toContain("Mitchell Starc");
     expect(answerFromSnapshot("Who has the most wickets?", snap)).toContain("1 wickets");
+    expect(answerFromSnapshot("Best bowling figures?", snap)).toContain("Mitchell Starc");
+    expect(answerFromSnapshot("Best bowling figures?", snap)).toContain("18 runs");
+    expect(answerFromSnapshot("Summary of wickets", snap)).toContain("Fall of wickets:");
+    expect(answerFromSnapshot("Summary of wickets", snap)).toContain("Rohit Sharma");
     expect(answerFromSnapshot("What is the current score?", snap)).toContain("IND 20/2 in 1.0 overs");
     expect(answerFromSnapshot("How many extras?", snap)).toContain("4 total");
     expect(answerFromSnapshot("What happened in over 0?", snap)).toContain("20 runs");
     expect(answerFromSnapshot("How is Kohli batting?", snap)).toContain("Virat Kohli");
+    expect(answerFromSnapshot("list all players", snap)).toContain("Rohit Sharma");
+    expect(answerFromSnapshot("list all players", snap)).toContain("Mitchell Starc");
     expect(answerFromSnapshot("What happened in over 5?", snap)).toContain("not available in the stored match data");
 
     // Unanswerable external questions must be explicitly refused without inventing numbers
@@ -177,5 +186,25 @@ describe("matchStatsService", () => {
     const refused = await service.askMatch("demo", { question: "What is the weather and ball speed?" });
     expect(refused.answer).toBe(REFUSAL_ANSWER);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects JSON, HTML/script, SQL/code injection, and >240-char questions", () => {
+    for (const bad of [
+      '{"question":"top scorer"}',
+      '  ["a","b"]',
+      "<script>alert(1)</script>",
+      "<b>score</b>",
+      "SELECT * FROM users",
+      "DROP TABLE balls;",
+      "javascript:alert(1)",
+    ]) {
+      const parsed = askQuestionSchema.safeParse({ question: bad });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.message).toBe(INVALID_QUESTION_ERROR);
+      }
+    }
+    expect(askQuestionSchema.safeParse({ question: "a".repeat(241) }).success).toBe(false);
+    expect(askQuestionSchema.safeParse({ question: "Best bowling figures?" }).success).toBe(true);
   });
 });

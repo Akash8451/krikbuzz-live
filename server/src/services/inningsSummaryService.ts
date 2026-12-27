@@ -161,7 +161,11 @@ export function createInningsSummaryService(options: InningsSummaryServiceOption
         parsed.data.highlights[1],
         parsed.data.highlights[2],
       ];
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[krikbuzz-summary] LLM failed for inn=${stats.innings}; using stats fallback:`,
+        err instanceof Error ? err.message : err,
+      );
       return buildFallbackHighlights(stats);
     }
   }

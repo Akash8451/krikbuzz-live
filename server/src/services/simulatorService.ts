@@ -654,7 +654,7 @@ export function createPgSimulatorStore(
       await client.query("COMMIT");
       return value;
     } catch (err) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch(() => {});
       throw err;
     } finally {
       client.release();

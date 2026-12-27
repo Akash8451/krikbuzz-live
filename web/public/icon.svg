@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="Krikbuzz Live">
-  <rect width="192" height="192" rx="40" fill="#07110e"/>
-  <circle cx="96" cy="96" r="64" fill="#133126" stroke="#19d27c" stroke-width="6"/>
-  <path d="M58 58c28 18 48 38 76 76" fill="none" stroke="#f5a524" stroke-width="6" stroke-linecap="round"/>
-  <path d="M72 48c26 16 44 34 72 72" fill="none" stroke="#f5a524" stroke-width="3" stroke-dasharray="6 7" stroke-linecap="round"/>
-  <path d="M48 72c26 16 44 34 72 72" fill="none" stroke="#f5a524" stroke-width="3" stroke-dasharray="6 7" stroke-linecap="round"/>
-  <circle cx="144" cy="48" r="14" fill="#ff4d5a"/>
+  <rect width="192" height="192" rx="40" fill="#147D64"/>
+  <circle cx="96" cy="96" r="56" fill="#FFFFFF"/>
+  <path d="M62 62c24 16 44 36 68 68" fill="none" stroke="#147D64" stroke-width="6" stroke-linecap="round"/>
+  <path d="M74 52c22 15 41 34 62 64" fill="none" stroke="#147D64" stroke-width="3" stroke-dasharray="6 7" stroke-linecap="round"/>
+  <path d="M52 74c22 15 41 34 62 64" fill="none" stroke="#147D64" stroke-width="3" stroke-dasharray="6 7" stroke-linecap="round"/>
+  <circle cx="144" cy="48" r="14" fill="#C43D4D" stroke="#FFFFFF" stroke-width="4"/>
 </svg>

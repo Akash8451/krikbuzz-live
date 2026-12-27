@@ -141,7 +141,11 @@ export function createCommentaryService(options: CommentaryServiceOptions) {
       });
       const cleaned = sanitizeSingleLine(generated);
       return cleaned.length > 0 ? cleaned : generateFallbackCommentary(ballInput);
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[krikbuzz-commentary] LLM failed for seq=${ballInput.seq}; using ball-data fallback:`,
+        err instanceof Error ? err.message : err,
+      );
       return generateFallbackCommentary(ballInput);
     }
   }

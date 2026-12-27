@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
-import { closePool, createPool } from "./db.js";
+import { closePool, createPool, runMigrations } from "./db.js";
 import { createAuthService, createPgUserRepository } from "./services/authService.js";
 import { createChatService, createPgChatRepository } from "./services/chatService.js";
 import { createCommentaryService, createPgCommentaryRepository } from "./services/commentaryService.js";
@@ -34,6 +34,9 @@ dotenv.config({ path: path.resolve(__dirname, "../../.env"), override: false });
 async function main() {
   const config = loadConfig(process.env);
   const pool = createPool(config.databaseUrl);
+  await runMigrations(pool);
+  console.log("[krikbuzz-server] database migrations verified");
+
   const userRepo = createPgUserRepository(pool);
   const authService = createAuthService({
     repo: userRepo,
@@ -116,16 +119,13 @@ async function main() {
         "[krikbuzz-server] Redis unavailable at startup; using in-memory limiter and local-only WS hub:",
         err instanceof Error ? err.message : err,
       );
-      rateLimiter = createRedisRateLimiter(redis, {
-        limit: 5,
-        windowMs: 10_000,
-        keyPrefix: "chat:rl:",
-        fallback: inMemoryLimiter,
-      });
+      redis.disconnect();
       redisPub.disconnect();
       redisSub.disconnect();
+      redis = null;
       redisPub = null;
       redisSub = null;
+      rateLimiter = inMemoryLimiter;
     }
   } else {
     console.warn("[krikbuzz-server] REDIS_URL not set; using in-memory limiter and local-only WS hub");
@@ -233,7 +233,9 @@ async function main() {
       redisPub?.quit().catch(() => redisPub?.disconnect()),
       redisSub?.quit().catch(() => redisSub?.disconnect()),
     ]);
-    await closePool(pool);
+    await closePool(pool).catch((err) => {
+      console.warn("[krikbuzz-server] error closing PostgreSQL pool:", err instanceof Error ? err.message : err);
+    });
     process.exit(0);
   };
 

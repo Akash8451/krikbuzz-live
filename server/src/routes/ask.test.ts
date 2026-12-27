@@ -299,6 +299,19 @@ describe("M6 Async Commentary Patch & Grounded POST /api/matches/:id/ask", () =>
 
   it("answers grounded match stats publicly and refuses invalid, unknown, and unanswerable questions", async () => {
     expect((await req("/api/matches/demo/ask", { method: "POST", body: { question: "   " } })).status).toBe(400);
+    for (const bad of [
+      '{"q":"score"}',
+      "[1,2,3]",
+      "<script>alert(1)</script>",
+      "SELECT * FROM matches",
+      "DROP TABLE balls",
+      "javascript:alert(1)",
+    ]) {
+      const rejected = await req("/api/matches/demo/ask", { method: "POST", body: { question: bad } });
+      expect(rejected.status).toBe(400);
+      expect(rejected.data?.error).toBe("Please ask a plain-text question about the match.");
+    }
+    expect((await req("/api/matches/demo/ask", { method: "POST", body: { question: "a".repeat(241) } })).status).toBe(400);
     expect((await req("/api/matches/missing/ask", { method: "POST", body: { question: "Who is top scorer?" } })).status).toBe(404);
 
     // Emit 2 deliveries: Rohit hits 6, then Starc bowls Rohit out
@@ -307,11 +320,27 @@ describe("M6 Async Commentary Patch & Grounded POST /api/matches/:id/ask", () =>
 
     const topScorer = await req("/api/matches/demo/ask", {
       method: "POST",
-      body: { question: "Who is the top scorer so far?" },
+      body: { question: "Top scorer so far?" },
     });
     expect(topScorer.status).toBe(200);
     expect(String(topScorer.data?.answer)).toContain("Rohit Sharma");
     expect(String(topScorer.data?.answer)).toContain("6 runs");
+
+    const bestBowling = await req("/api/matches/demo/ask", {
+      method: "POST",
+      body: { question: "Best bowling figures?" },
+    });
+    expect(bestBowling.status).toBe(200);
+    expect(String(bestBowling.data?.answer)).toContain("Mitchell Starc");
+    expect(String(bestBowling.data?.answer)).toContain("1 wickets");
+
+    const wicketSummary = await req("/api/matches/demo/ask", {
+      method: "POST",
+      body: { question: "Summary of wickets" },
+    });
+    expect(wicketSummary.status).toBe(200);
+    expect(String(wicketSummary.data?.answer)).toContain("Rohit Sharma");
+    expect(String(wicketSummary.data?.answer)).toContain("caught");
 
     const topBowler = await req("/api/matches/demo/ask", {
       method: "POST",

@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../lib/api";
 import type { AuthSession } from "../types";
+import { MicIcon, SendIcon, SparklesIcon } from "./Icons";
 
 export interface AskPanelProps {
   matchId: string;
@@ -36,11 +37,34 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 const QUICK_PROMPTS = [
-  "Who is the top scorer?",
-  "What is the current score?",
-  "Most wickets so far?",
-  "Extras breakdown?",
+  "Top scorer so far?",
+  "Best bowling figures?",
+  "Summary of wickets",
 ];
+
+const INVALID_QUESTION_MESSAGE = "Please ask a plain-text question about the match.";
+const MAX_QUESTION_LENGTH = 240;
+const JSON_PAYLOAD_PATTERN = /^[\s]*[\[{]/;
+const HTML_TAG_PATTERN = /<[^>]+>/;
+const SQL_KEYWORD_PATTERN = /(SELECT|DROP|INSERT|UPDATE|DELETE)\s+/i;
+const JAVASCRIPT_PROTOCOL_PATTERN = /javascript:/i;
+
+function validateQuestion(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Question is required.";
+  if (trimmed.length > MAX_QUESTION_LENGTH) {
+    return `Question must be at most ${MAX_QUESTION_LENGTH} characters.`;
+  }
+  if (
+    JSON_PAYLOAD_PATTERN.test(trimmed) ||
+    HTML_TAG_PATTERN.test(trimmed) ||
+    SQL_KEYWORD_PATTERN.test(trimmed) ||
+    JAVASCRIPT_PROTOCOL_PATTERN.test(trimmed)
+  ) {
+    return INVALID_QUESTION_MESSAGE;
+  }
+  return null;
+}
 
 export function AskPanel({ matchId, session }: AskPanelProps) {
   const [question, setQuestion] = useState("");
@@ -59,7 +83,11 @@ export function AskPanel({ matchId, session }: AskPanelProps) {
 
   const submitQuestion = async (q: string) => {
     const trimmed = q.trim();
-    if (!trimmed) return;
+    const validationError = validateQuestion(trimmed);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
@@ -99,7 +127,7 @@ export function AskPanel({ matchId, session }: AskPanelProps) {
     };
     recognition.onerror = () => {
       setListening(false);
-      setError("Voice input failed or microphone permission was denied.");
+      setError("Voice input failed or microphone access was denied.");
     };
     recognition.onend = () => {
       setListening(false);
@@ -107,43 +135,78 @@ export function AskPanel({ matchId, session }: AskPanelProps) {
 
     recognitionRef.current = recognition;
     setError(null);
-    setListening(true);
-    recognition.start();
+    try {
+      setListening(true);
+      recognition.start();
+    } catch {
+      setListening(false);
+      setError("Could not start voice input. Please check microphone permissions.");
+    }
   };
 
   return (
-    <div className="panel-body">
-      <section className="card" aria-label="Ask the match AI">
-        <div className="card-head-inline">
-          <h2 className="section-heading">Ask the Match</h2>
-          <span className="muted-count">SQL-grounded · Zero guesswork</span>
-        </div>
+    <div className="stream-pane">
+      <div className="stream-pane-head">
+        <h2 className="pane-heading">Ask the match</h2>
+        <span className="meta-text">SQL-grounded</span>
+      </div>
 
-        <div className="chip-row" aria-label="Suggested questions">
-          {QUICK_PROMPTS.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              className="prompt-chip"
-              disabled={loading}
-              onClick={() => void submitQuestion(prompt)}
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
+      <div className="stream-scroll" aria-live="polite">
+        {turns.length === 0 ? (
+          <div className="empty-state empty-compact">
+            <SparklesIcon size={26} className="empty-icon" />
+            <p className="empty-title">Ask anything about the match</p>
+            <p className="empty-sub">
+              Grounded strictly in live PostgreSQL data—unknown stats are explicitly refused.
+            </p>
+            <div className="quick-chip-grid" aria-label="Suggested questions">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="quick-prompt-chip"
+                  disabled={loading}
+                  onClick={() => void submitQuestion(prompt)}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="qa-stack">
+            {turns.map((turn) => (
+              <article key={turn.id} className="qa-card">
+                <p className="qa-q">{turn.question}</p>
+                <p className="qa-a">{turn.answer}</p>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
 
-        <form className="composer-form" onSubmit={handleSubmit}>
+      <div className="pinned-composer">
+        {error && (
+          <p role="alert" className="inline-alert alert-error">
+            {error}
+          </p>
+        )}
+
+        <form className="composer-row" onSubmit={handleSubmit}>
           <label htmlFor="ask-input" className="visually-hidden">
             Ask a question about the current match
           </label>
           <input
             id="ask-input"
             type="text"
-            maxLength={500}
+            className="input input-h40"
+            maxLength={MAX_QUESTION_LENGTH}
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask about score, top scorer, wickets, overs…"
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="Ask about score, batters, wickets…"
             disabled={loading}
           />
           {speechCtor && (
@@ -155,43 +218,19 @@ export function AskPanel({ matchId, session }: AskPanelProps) {
               aria-label={listening ? "Stop voice input" : "Ask by voice"}
               title={listening ? "Listening… tap to stop" : "Ask by voice"}
             >
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="9" y="2" width="6" height="11" rx="3" />
-                <path d="M5 10a7 7 0 0 0 14 0" />
-                <line x1="12" y1="17" x2="12" y2="22" />
-              </svg>
+              <MicIcon size={17} />
             </button>
           )}
           <button
             type="submit"
-            className="primary-btn compact-btn"
+            className="btn btn-primary composer-send-btn"
+            aria-label="Ask question"
             disabled={loading || !question.trim()}
           >
-            {loading ? "…" : "Ask"}
+            {loading ? "…" : <SendIcon size={17} />}
           </button>
         </form>
-
-        {error && (
-          <p role="alert" className="alert-box alert-error">
-            {error}
-          </p>
-        )}
-
-        <div className="qa-list" aria-live="polite">
-          {turns.length === 0 ? (
-            <div className="state-box">
-              Answers come strictly from live PostgreSQL match data—unknown facts (like ball speed or weather) are explicitly refused.
-            </div>
-          ) : (
-            turns.map((turn) => (
-              <article key={turn.id} className="qa-card">
-                <p className="qa-q">{turn.question}</p>
-                <p className="qa-a">{turn.answer}</p>
-              </article>
-            ))
-          )}
-        </div>
-      </section>
+      </div>
     </div>
   );
 }

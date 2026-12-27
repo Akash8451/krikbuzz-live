@@ -8,6 +8,7 @@ import type {
   PredictionBucket,
   PredictionRecord,
 } from "../types";
+import { TrophyIcon } from "./Icons";
 
 export interface PredictPanelProps {
   matchId: string;
@@ -19,9 +20,9 @@ export interface PredictPanelProps {
 }
 
 const BUCKETS: Array<{ value: PredictionBucket; label: string; sub: string }> = [
-  { value: "0-5", label: "0–5", sub: "Tight over" },
-  { value: "6-10", label: "6–10", sub: "Par over" },
-  { value: "11+", label: "11+", sub: "Big over" },
+  { value: "0-5", label: "0–5", sub: "Tight" },
+  { value: "6-10", label: "6–10", sub: "Par" },
+  { value: "11+", label: "11+", sub: "Big" },
 ];
 
 export function PredictPanel({
@@ -95,7 +96,7 @@ export function PredictPanel({
       setMyPicks((prev) => [prediction, ...prev].slice(0, 12));
       setFeedback({
         tone: "ok",
-        text: `Locked in "${bucket}" for Innings ${prediction.innings}, Over ${prediction.over}. Exact = 10 pts, adjacent = 3 pts.`,
+        text: `Locked "${bucket}" for Innings ${prediction.innings}, Over ${prediction.over}. Exact = 10 pts, adjacent = 3 pts.`,
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -116,18 +117,19 @@ export function PredictPanel({
   };
 
   return (
-    <div className="panel-body">
-      <section className="card" aria-label="Predict next over runs">
-        <div className="card-head-inline">
-          <h2 className="section-heading">Predict Over Runs</h2>
-          <span className="muted-count">10 exact · 3 adjacent</span>
+    <div className="predict-pane">
+      <div className="predict-form-card">
+        <div className="section-head">
+          <h2 className="pane-heading">Predict next over</h2>
+          <span className="meta-text">10 exact · 3 adj</span>
         </div>
 
-        <div className="predict-controls">
-          <div className="field-inline">
+        <div className="predict-inputs-grid">
+          <div className="field">
             <label htmlFor="pred-innings">Innings</label>
             <select
               id="pred-innings"
+              className="input input-h40"
               value={selectedInnings}
               onChange={(e) => setSelectedInnings(Number(e.target.value) === 2 ? 2 : 1)}
             >
@@ -138,11 +140,12 @@ export function PredictPanel({
             </select>
           </div>
 
-          <div className="field-inline">
+          <div className="field">
             <label htmlFor="pred-over">Over (0–{totalOvers - 1})</label>
             <input
               id="pred-over"
               type="number"
+              className="input input-h40 mono"
               min={0}
               max={totalOvers - 1}
               value={targetOver}
@@ -153,12 +156,12 @@ export function PredictPanel({
           </div>
         </div>
 
-        <p className="predict-status">
+        <p className="helper-text">
           {isSelectedLocked
-            ? `🔒 Over ${targetOver} (Inn ${selectedInnings}) has already started or finished — pick an upcoming over.`
+            ? `Locked — Innings ${selectedInnings}, Over ${targetOver} has already started.`
             : alreadyPicked
-              ? `✅ You picked "${alreadyPicked.bucket}" for Inn ${selectedInnings}, Over ${targetOver}.`
-              : `Open for Inn ${selectedInnings}, Over ${targetOver}. Locks on the first delivery.`}
+              ? `Submitted "${alreadyPicked.bucket}" for Innings ${selectedInnings}, Over ${targetOver}.`
+              : `Open for Innings ${selectedInnings}, Over ${targetOver}. Locks on the first delivery.`}
         </p>
 
         <div className="bucket-grid">
@@ -166,29 +169,29 @@ export function PredictPanel({
             <button
               key={b.value}
               type="button"
-              className={`bucket-btn ${alreadyPicked?.bucket === b.value ? "is-picked" : ""}`}
+              className={`bucket-card ${alreadyPicked?.bucket === b.value ? "is-selected" : ""}`}
               disabled={submittingBucket !== null || isSelectedLocked || Boolean(alreadyPicked)}
               onClick={() => void handlePredict(b.value)}
             >
-              <span className="bucket-value">{b.label}</span>
+              <span className="bucket-value mono">{b.label}</span>
               <span className="bucket-sub">{b.sub}</span>
             </button>
           ))}
         </div>
 
         {!session && (
-          <p className="muted-note">
-            <button type="button" className="link-btn" onClick={onRequestAuth}>
+          <p className="helper-text">
+            <button type="button" className="text-link-btn" onClick={onRequestAuth}>
               Sign in
             </button>{" "}
-            to submit predictions and climb the live leaderboard.
+            to lock in predictions and climb the standings.
           </p>
         )}
 
         {feedback && (
           <p
             role={feedback.tone === "ok" ? "status" : "alert"}
-            className={`alert-box ${
+            className={`inline-alert ${
               feedback.tone === "ok"
                 ? "alert-ok"
                 : feedback.tone === "warn"
@@ -199,42 +202,67 @@ export function PredictPanel({
             {feedback.text}
           </p>
         )}
-      </section>
+      </div>
 
-      <section className="card" aria-label="Live leaderboard">
-        <div className="card-head-inline">
-          <h2 className="section-heading">Live Leaderboard</h2>
-          <span className="muted-count">{leaderboard.length} ranked</span>
+      <div className="leaderboard-section">
+        <div className="section-head leaderboard-head">
+          <h2 className="pane-heading">Live leaderboard</h2>
+          <span className="meta-text">{leaderboard.length} ranked</span>
         </div>
 
-        {leaderboard.length === 0 ? (
-          <div className="state-box">
-            No scored predictions yet. Standings update live as soon as an over finishes.
-          </div>
-        ) : (
-          <table className="leaderboard-table">
-            <caption className="visually-hidden">Prediction leaderboard ranked by total points</caption>
-            <thead>
-              <tr>
-                <th scope="col">Rank</th>
-                <th scope="col">Fan</th>
-                <th scope="col" className="num-col">Exact</th>
-                <th scope="col" className="num-col">Pts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leaderboard.map((entry) => (
-                <tr key={entry.userId} className={entry.userId === session?.user.id ? "is-me" : ""}>
-                  <td className="rank-cell">#{entry.rank}</td>
-                  <td>{entry.name}</td>
-                  <td className="num-col">{entry.exactHits ?? 0}</td>
-                  <td className="num-col pts-cell">{entry.points}</td>
+        <div className="leaderboard-scroll">
+          {leaderboard.length === 0 ? (
+            <div className="empty-state empty-compact">
+              <TrophyIcon size={24} className="empty-icon" />
+              <p className="empty-title">No scores yet</p>
+              <p className="empty-sub">Standings update live as soon as an over finishes.</p>
+            </div>
+          ) : (
+            <table className="leaderboard-table">
+              <caption className="visually-hidden">
+                Prediction leaderboard ranked by total points
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Rank</th>
+                  <th scope="col">Fan</th>
+                  <th scope="col" className="num-col">
+                    Exact
+                  </th>
+                  <th scope="col" className="num-col">
+                    Pts
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+              </thead>
+              <tbody>
+                {leaderboard.map((entry) => {
+                  const medalCls =
+                    entry.rank === 1
+                      ? "medal-gold"
+                      : entry.rank === 2
+                        ? "medal-silver"
+                        : entry.rank === 3
+                          ? "medal-bronze"
+                          : "";
+                  return (
+                    <tr
+                      key={entry.userId}
+                      className={entry.userId === session?.user.id ? "is-me" : ""}
+                    >
+                      <td>
+                        <span className={`rank-badge mono ${medalCls}`}>{entry.rank}</span>
+                      </td>
+                      <td className="fan-name-cell">{entry.name}</td>
+                      <td className="num-col mono">{entry.exactHits ?? 0}</td>
+                      <td className="num-col pts-cell mono">{entry.points}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -299,8 +299,15 @@ export function createWsHub(options: WsHubOptions) {
 
   const pubSubReady: Promise<void> = pubSub
     ? (async () => {
-        pubSub.sub.on("message", handlePubSubMessage);
-        await pubSub.sub.subscribe(channel);
+        try {
+          pubSub.sub.on("message", handlePubSubMessage);
+          await pubSub.sub.subscribe(channel);
+        } catch (err) {
+          console.warn(
+            `[krikbuzz-ws] Redis subscribe failed on ${channel}; continuing with local-only delivery:`,
+            err instanceof Error ? err.message : err,
+          );
+        }
       })()
     : Promise.resolve();
 
@@ -392,6 +399,10 @@ export function createWsHub(options: WsHubOptions) {
         return;
       }
       removeFromRoom(conn);
+      console.warn(
+        `[krikbuzz-ws] catch-up replay failed for ${conn.matchId} since=${since}:`,
+        err instanceof Error ? err.message : err,
+      );
       sendErrorAndClose(conn.ws, "REPLAY_ERROR", "Failed to replay match events");
     }
   }
